@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "timezone": "Asia/Shanghai",
+  "schedule": "08:15",
+  "latest_date": "2026-12-29",
+  "snapshot_count": 1,
+  "dates": [
+    {
+      "date": "2026-12-29",
+      "captured_at": 1798535860,
+      "total": 980,
+      "counts": {
+        "good": 380,
+        "needed": 303,
+        "cautious": 297
+      }
+    }
+  ]
+}
