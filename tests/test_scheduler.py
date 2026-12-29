@@ -60,3 +60,56 @@ def test_scheduler_first_run_fires_without_previous_refresh(monkeypatch):
             pass
 
     asyncio.run(scenario())
+
+
+class FakeDealsSchedulerService:
+    def __init__(self, clock):
+        self.clock = clock
+        self.settings = SimpleNamespace(deals_interval=86400)
+        self._deals_lock = SimpleNamespace(locked=lambda: False)
+        self.next_deals_at = None
+        self.last_finished = None
+        self.calls = []
+        self.db = self
+
+    def get_last_deal_run(self):
+        if self.last_finished is None:
+            return None
+        return {"finished_at": self.last_finished, "error": None}
+
+    async def scan_deals(self, trigger="auto"):
+        self.calls.append((trigger, self.clock["now"]))
+        self.last_finished = int(self.clock["now"])
+        return {"total": 3, "counts": {"good": 1, "needed": 1, "cautious": 1}}
+
+
+def test_deals_scheduler_first_run_fires_and_schedules_next_day(monkeypatch):
+    clock = {"now": 2000.0}
+    monkeypatch.setattr(service_module.time, "time", lambda: clock["now"])
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(seconds):
+        clock["now"] += float(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr(service_module.asyncio, "sleep", fake_sleep)
+
+    async def scenario():
+        fake = FakeDealsSchedulerService(clock)
+        task = asyncio.create_task(service_module.deals_scheduler_loop(fake))
+        for _ in range(200):
+            if fake.calls:
+                break
+            await real_sleep(0)
+        assert fake.calls, "每日折扣首次扫描没有触发"
+        assert fake.calls[0] == ("auto", 2012.0)
+        for _ in range(20):
+            await real_sleep(0)
+        assert fake.next_deals_at == 2012 + 86400
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(scenario())

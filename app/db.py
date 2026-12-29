@@ -60,12 +60,53 @@ CREATE TABLE IF NOT EXISTS refresh_runs (
     error TEXT
 );
 
+CREATE TABLE IF NOT EXISTS deal_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trigger TEXT NOT NULL DEFAULT 'auto',
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    scan_date TEXT,
+    total INTEGER NOT NULL DEFAULT 0,
+    saved INTEGER NOT NULL DEFAULT 0,
+    good_count INTEGER NOT NULL DEFAULT 0,
+    needed_count INTEGER NOT NULL DEFAULT 0,
+    cautious_count INTEGER NOT NULL DEFAULT 0,
+    error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS daily_deals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_date TEXT NOT NULL,
+    run_id INTEGER NOT NULL,
+    product_id TEXT NOT NULL,
+    code TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    full_name TEXT NOT NULL DEFAULT '',
+    gender TEXT NOT NULL DEFAULT '',
+    season TEXT NOT NULL DEFAULT '',
+    price REAL NOT NULL,
+    origin_price REAL NOT NULL,
+    discount REAL NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    status_label TEXT NOT NULL DEFAULT '',
+    tier TEXT NOT NULL,
+    image_url TEXT NOT NULL DEFAULT '',
+    product_url TEXT NOT NULL DEFAULT '',
+    promo_end INTEGER,
+    captured_at INTEGER NOT NULL,
+    UNIQUE (scan_date, product_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_snapshots_product_time
     ON snapshots(product_id, captured_at, id);
 CREATE INDEX IF NOT EXISTS idx_products_following
     ON products(following, followed_at);
 CREATE INDEX IF NOT EXISTS idx_refresh_runs_finished
     ON refresh_runs(finished_at);
+CREATE INDEX IF NOT EXISTS idx_deal_runs_finished
+    ON deal_runs(finished_at);
+CREATE INDEX IF NOT EXISTS idx_daily_deals_scan
+    ON daily_deals(scan_date, tier, discount);
 """
 
 
@@ -334,5 +375,144 @@ class Database:
                 """
             ).fetchone()
             return dict(row) if row else None
+        finally:
+            conn.close()
+
+    # ---------- 每日全站折扣力度扫描 ----------
+    def create_deal_run(self, trigger: str, started_at: int) -> int:
+        conn = self._connect()
+        try:
+            cursor = conn.execute(
+                "INSERT INTO deal_runs (trigger, started_at) VALUES (?, ?)",
+                (trigger, started_at),
+            )
+            conn.commit()
+            return int(cursor.lastrowid)
+        finally:
+            conn.close()
+
+    def finish_deal_run(
+        self,
+        run_id: int,
+        finished_at: int,
+        total: int,
+        saved: int,
+        good_count: int,
+        needed_count: int,
+        cautious_count: int,
+        scan_date: Optional[str] = None,
+        error: Optional[str] = None,
+    ) -> None:
+        conn = self._connect()
+        try:
+            conn.execute(
+                """
+                UPDATE deal_runs
+                SET finished_at = ?, scan_date = ?, total = ?, saved = ?,
+                    good_count = ?, needed_count = ?, cautious_count = ?, error = ?
+                WHERE id = ?
+                """,
+                (
+                    finished_at,
+                    scan_date,
+                    total,
+                    saved,
+                    good_count,
+                    needed_count,
+                    cautious_count,
+                    error,
+                    run_id,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def replace_daily_deals(
+        self,
+        scan_date: str,
+        items: List[Dict[str, Any]],
+        run_id: int,
+        captured_at: int,
+    ) -> None:
+        """整天替换某一天的折扣快照，重复扫描同一天不会产生重复数据。"""
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM daily_deals WHERE scan_date = ?", (scan_date,))
+            conn.executemany(
+                """
+                INSERT INTO daily_deals (
+                    scan_date, run_id, product_id, code, name, full_name, gender, season,
+                    price, origin_price, discount, label, status_label, tier,
+                    image_url, product_url, promo_end, captured_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        scan_date,
+                        run_id,
+                        item.get("product_id", ""),
+                        item.get("code", ""),
+                        item.get("name", ""),
+                        item.get("full_name", ""),
+                        item.get("gender", ""),
+                        item.get("season", ""),
+                        item.get("price", 0),
+                        item.get("origin_price", 0),
+                        item.get("discount", 0),
+                        item.get("label", ""),
+                        item.get("status_label", ""),
+                        item.get("tier", "cautious"),
+                        item.get("image_url", ""),
+                        item.get("product_url", ""),
+                        item.get("promo_end"),
+                        captured_at,
+                    )
+                    for item in items
+                ],
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def get_last_deal_run(self, successful_only: bool = False) -> Optional[Dict[str, Any]]:
+        conn = self._connect()
+        try:
+            sql = "SELECT * FROM deal_runs WHERE finished_at IS NOT NULL"
+            if successful_only:
+                sql += " AND error IS NULL AND scan_date IS NOT NULL"
+            sql += " ORDER BY finished_at DESC, id DESC LIMIT 1"
+            row = conn.execute(sql).fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+    def get_latest_deals(self) -> Optional[Dict[str, Any]]:
+        conn = self._connect()
+        try:
+            latest = conn.execute("SELECT MAX(scan_date) AS d FROM daily_deals").fetchone()
+            scan_date = latest["d"] if latest else None
+            if not scan_date:
+                return None
+            rows = conn.execute(
+                """
+                SELECT scan_date, product_id, code, name, full_name, gender, season,
+                       price, origin_price, discount, label, status_label, tier,
+                       image_url, product_url, promo_end, captured_at
+                FROM daily_deals
+                WHERE scan_date = ?
+                ORDER BY
+                    CASE tier WHEN 'good' THEN 0 WHEN 'needed' THEN 1 ELSE 2 END,
+                    discount ASC, price ASC, code ASC
+                """,
+                (scan_date,),
+            ).fetchall()
+            items = [dict(row) for row in rows]
+            captured_at = max((int(item["captured_at"] or 0) for item in items), default=0)
+            return {"scan_date": scan_date, "captured_at": captured_at or None, "items": items}
         finally:
             conn.close()

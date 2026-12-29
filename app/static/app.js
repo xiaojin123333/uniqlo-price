@@ -67,6 +67,13 @@
     multi_buy: { text: "组合购", cls: "tag-ink" },
   };
 
+  const DEAL_TIER_LABELS = {
+    good: "好价购买",
+    needed: "按需购买",
+    cautious: "谨慎购买",
+  };
+  const DEAL_TIER_ORDER = ["good", "needed", "cautious", "all"];
+
   const COLOR_MAP = [
     ["米白", "#efe6d2"],
     ["奶油", "#f0e2c0"],
@@ -133,6 +140,10 @@
     watchlist: null,
     search: null,
     detail: null,
+    deals: null,
+    dealFilterTier: "good",
+    dealVisibleCount: 24,
+    dealsRefreshing: false,
     pendingIds: new Set(),
     refreshing: false,
     detailRefreshing: false,
@@ -349,6 +360,10 @@
     const head = parts[0] || "";
     if (!head) return { name: "home" };
     if (head === "watchlist") return { name: "watchlist" };
+    if (head === "deals") {
+      const tier = parts[1] || "good";
+      return { name: "deals", tier: DEAL_TIER_ORDER.indexOf(tier) !== -1 ? tier : "good" };
+    }
     if (head === "search") {
       let query = "";
       try {
@@ -623,6 +638,7 @@
       '<div class="view home-view">' +
         heroHtml() +
         statsSkeletonHtml() +
+        '<div id="homeDealsSummary"></div>' +
         watchSectionHtml("我的关注", "WATCHLIST") +
       "</div>";
     hydrateWatchPage(token, "home");
@@ -657,6 +673,7 @@
       if (noteEl) noteEl.textContent = refreshNoteText(status);
       const bodyEl = document.getElementById("watchlistBody");
       if (bodyEl) bodyEl.innerHTML = watchlistItemsHtml(list);
+      renderHomeDealSummary(status);
       setRefreshButtonsLoading(STATE.refreshing);
     } catch (err) {
       if (token !== STATE.routeToken) return;
@@ -666,6 +683,7 @@
       if (noteEl) noteEl.textContent = "暂时无法读取刷新状态";
       const bodyEl = document.getElementById("watchlistBody");
       if (bodyEl) bodyEl.innerHTML = errorStateHtml("关注清单加载失败", err.message, true);
+      renderHomeDealSummary(null);
       setRefreshButtonsLoading(false);
     }
   }
@@ -725,6 +743,215 @@
     }
   }
 
+  /* ---------- Daily deals & discount tiers ---------- */
+  const DEAL_TIER_INFO = {
+    good: {
+      title: "好价购买",
+      tab: "好价购买",
+      rule: "≤ 5折",
+      desc: "折扣力度 ≥ 50%，是今天力度最大的一档。",
+    },
+    needed: {
+      title: "按需购买",
+      tab: "按需购买",
+      rule: "5折～7折",
+      desc: "折扣力度在 30%～50% 之间；有需要再买，不必为了折扣囤货。",
+    },
+    cautious: {
+      title: "谨慎购买",
+      tab: "谨慎购买",
+      rule: "> 7折",
+      desc: "折扣力度不足 30%；不急可以再等等，或只按原计划购买。",
+    },
+    all: {
+      title: "全部折扣商品",
+      tab: "全部",
+      rule: "当前全部折扣",
+      desc: "今天官网在售的限时特优 / 超值精选商品，按折扣力度从低到高排列。",
+    },
+  };
+
+  function renderHomeDealSummary(status) {
+    const el = document.getElementById("homeDealsSummary");
+    if (!el) return;
+    const deals = status && status.deals;
+    if (!deals) {
+      el.innerHTML =
+        '<section class="home-deals home-deals-pending">' +
+          '<div>' +
+            '<p class="eyebrow">DAILY DEALS</p>' +
+            '<h2>今日折扣力度</h2>' +
+            '<p class="home-deals-sub">今天的折扣扫描还没完成，稍后刷新页面或点右侧查看。</p>' +
+          "</div>" +
+          '<a class="btn btn-outline btn-sm" href="#/deals">去折扣页 →</a>' +
+        "</section>";
+      return;
+    }
+    const counts = deals.counts || {};
+    el.innerHTML =
+      '<section class="home-deals" aria-label="今日折扣力度">' +
+        '<div class="home-deals-head">' +
+          "<div>" +
+            '<p class="eyebrow">DAILY DEALS</p>' +
+            "<h2>今日折扣力度</h2>" +
+            '<p class="home-deals-sub">每天扫描一次 · ' + esc(fmtRelative(deals.captured_at)) + "更新 · 共 " + fmtCount(deals.total) + " 款折扣商品</p>" +
+          "</div>" +
+          '<a class="btn btn-outline btn-sm" href="#/deals">查看全部 →</a>' +
+        "</div>" +
+        '<div class="home-tier-row">' +
+          '<a class="home-tier tier-good" href="#/deals/good"><span class="home-tier-label">好价购买</span><strong>' + fmtCount(counts.good || 0) + "</strong><small>≤ 5折</small></a>" +
+          '<a class="home-tier tier-needed" href="#/deals/needed"><span class="home-tier-label">按需购买</span><strong>' + fmtCount(counts.needed || 0) + "</strong><small>5折～7折</small></a>" +
+          '<a class="home-tier tier-cautious" href="#/deals/cautious"><span class="home-tier-label">谨慎购买</span><strong>' + fmtCount(counts.cautious || 0) + "</strong><small>&gt; 7折</small></a>" +
+        "</div>" +
+        '<p class="home-deals-note">按优衣库官网原价折扣力度自动分档，仅供参考；未考虑款式新旧、个人喜好和是否急需。</p>' +
+      "</section>";
+  }
+
+  async function renderDealsPage(tier, token) {
+    STATE.dealFilterTier = DEAL_TIER_ORDER.indexOf(tier) !== -1 ? tier : "good";
+    STATE.dealVisibleCount = 24;
+    mainEl.innerHTML =
+      '<div class="view deals-view">' +
+        '<div class="page-head">' +
+          '<p class="eyebrow">DAILY DEALS</p>' +
+          '<h1 class="page-title">每日折扣力度</h1>' +
+          '<p class="page-lede">每天自动扫描一次优衣库官网当前的「限时特优」「超值精选」商品，按原价折扣力度分成三档。分档只看价格力度，不代表款式适合你。</p>' +
+        "</div>" +
+        '<div id="dealsContent"><div class="state-card"><p>正在读取今日折扣数据…</p></div></div>' +
+      "</div>";
+    try {
+      const data = await apiFetch("/api/deals");
+      if (token !== STATE.routeToken) return;
+      STATE.deals = data;
+      renderDealsContent();
+    } catch (err) {
+      if (token !== STATE.routeToken) return;
+      const area = document.getElementById("dealsContent");
+      if (area) area.innerHTML = errorStateHtml("折扣数据加载失败", err.message || "请稍后重试", true);
+    }
+  }
+
+  function tierTabHtml(tier, counts) {
+    const info = DEAL_TIER_INFO[tier];
+    const count = tier === "all" ? counts.all || 0 : counts[tier] || 0;
+    const active = STATE.dealFilterTier === tier;
+    return (
+      '<button class="tier-tab tier-' + tier + (active ? " is-active" : "") + '" type="button" role="tab" aria-selected="' + (active ? "true" : "false") + '" data-action="filter-deals" data-tier="' + tier + '">' +
+        '<span class="tier-tab-top"><span class="tier-tab-title">' + esc(info.tab) + '</span><span class="tier-tab-count">' + fmtCount(count) + "</span></span>" +
+        '<span class="tier-tab-range">' + esc(info.rule) + "</span>" +
+      "</button>"
+    );
+  }
+
+  function renderDealsContent() {
+    const area = document.getElementById("dealsContent");
+    if (!area) return;
+    const d = STATE.deals;
+    if (!d || !d.items || !d.items.length || !d.scan_date) {
+      const lastError = d && d.last_run && d.last_run.error ? String(d.last_run.error) : "";
+      area.innerHTML =
+        '<div class="state-card">' +
+          '<div class="state-icon">' + icon("chart") + "</div>" +
+          "<h3>今日折扣数据还没准备好</h3>" +
+          "<p>" + (lastError ? "上次扫描失败：" + esc(lastError) + "。可以点下面按钮立即重试。" : "后台会在服务启动后自动扫描一次；现在也可以手动触发。") + "</p>" +
+          '<div class="state-actions"><button class="btn btn-primary btn-sm" type="button" data-action="refresh-deals">' + icon("refresh") + '<span class="refresh-label">立即扫描</span></button></div>' +
+        "</div>";
+      return;
+    }
+    const counts = d.counts || {};
+    area.innerHTML =
+      '<div class="deals-toolbar">' +
+        '<div class="deals-meta"><span class="live-dot"></span>扫描于 ' + esc(fmtDateTime(d.captured_at)) + " · 共 <strong>" + fmtCount(d.total) + "</strong> 款折扣商品</div>" +
+        '<button class="btn btn-soft btn-sm" type="button" data-action="refresh-deals" id="refreshDealsBtn">' + icon("refresh") + '<span class="refresh-label">重新扫描</span></button>' +
+      "</div>" +
+      '<div class="tier-tabs" role="tablist" aria-label="折扣力度分档">' +
+        ["good", "needed", "cautious", "all"].map(function (tier) { return tierTabHtml(tier, counts); }).join("") +
+      "</div>" +
+      '<p class="tier-explain" id="tierExplain"></p>' +
+      '<div id="dealsGrid"></div>';
+    renderDealsGrid();
+  }
+
+  function renderDealsGrid() {
+    const d = STATE.deals;
+    const grid = document.getElementById("dealsGrid");
+    const explain = document.getElementById("tierExplain");
+    if (!d || !grid) return;
+    const tier = STATE.dealFilterTier;
+    const info = DEAL_TIER_INFO[tier];
+    const allItems = d.items || [];
+    const filtered = tier === "all" ? allItems : allItems.filter(function (item) { return item.tier === tier; });
+    if (explain) {
+      explain.innerHTML = '<span class="tier-explain-label">' + esc(info.title) + "</span><span>" + esc(info.desc) + "</span>";
+    }
+    if (!filtered.length) {
+      grid.innerHTML = '<div class="state-card"><h3>这一档暂时没有商品</h3><p>可以切换到其它档位看看。</p></div>';
+      return;
+    }
+    const shown = filtered.slice(0, STATE.dealVisibleCount);
+    let html =
+      '<div class="results-bar">' +
+        '<span class="results-count">这一档共 <strong>' + fmtCount(filtered.length) + "</strong> 款" + (filtered.length > shown.length ? "，当前显示 " + shown.length + " 款" : "") + "</span>" +
+        '<span class="results-note">按折扣力度从低到高排列，越靠前折扣越大</span>' +
+      "</div>" +
+      '<div class="product-grid">' + shown.map(productCardHtml).join("") + "</div>";
+    if (filtered.length > shown.length) {
+      html +=
+        '<div class="load-more-wrap">' +
+          '<button class="btn btn-outline load-more-btn" type="button" data-action="more-deals">加载更多（还有 ' + (filtered.length - shown.length) + " 款）</button>" +
+        "</div>";
+    }
+    grid.innerHTML = html;
+  }
+
+  function switchDealTier(tier) {
+    if (DEAL_TIER_ORDER.indexOf(tier) === -1) return;
+    STATE.dealFilterTier = tier;
+    STATE.dealVisibleCount = 24;
+    try {
+      history.replaceState(null, "", "#/deals/" + tier);
+    } catch (err) {
+      /* 忽略旧浏览器限制 */
+    }
+    document.querySelectorAll('[data-action="filter-deals"]').forEach(function (button) {
+      const active = button.dataset.tier === tier;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    renderDealsGrid();
+  }
+
+  async function refreshDeals(button) {
+    if (STATE.dealsRefreshing) return;
+    STATE.dealsRefreshing = true;
+    document.querySelectorAll('[data-action="refresh-deals"]').forEach(function (btn) {
+      btn.disabled = true;
+      btn.classList.add("is-loading");
+      const label = btn.querySelector(".refresh-label");
+      if (label) label.textContent = "扫描中…";
+    });
+    try {
+      await apiFetch("/api/deals/refresh", { method: "POST" });
+      toast("今日折扣力度已更新", "success");
+      const data = await apiFetch("/api/deals");
+      if (STATE.routeName === "deals") {
+        STATE.deals = data;
+        renderDealsContent();
+      }
+      syncStatusSilently();
+    } catch (err) {
+      toast(err.message || "折扣扫描失败，请稍后重试", "error", 4600);
+    } finally {
+      STATE.dealsRefreshing = false;
+      document.querySelectorAll('[data-action="refresh-deals"]').forEach(function (btn) {
+        btn.disabled = false;
+        btn.classList.remove("is-loading");
+        const label = btn.querySelector(".refresh-label");
+        if (label) label.textContent = label.textContent.indexOf("立即") !== -1 ? "立即扫描" : "重新扫描";
+      });
+    }
+  }
+
   /* ---------- Search ---------- */
   function followButtonHtml(item, extraClass) {
     const followed = !!item.followed;
@@ -744,7 +971,10 @@
     const extraNew = item.is_new && item.label !== "new_product" && item.label !== "new_arrival"
       ? '<span class="tag tag-green">新品</span>'
       : "";
-    const badges = statusBadge(item) + extraNew;
+    const tierTag = item.tier && DEAL_TIER_LABELS[item.tier]
+      ? '<span class="tag tag-tier-' + item.tier + '">' + esc(DEAL_TIER_LABELS[item.tier]) + "</span>"
+      : "";
+    const badges = tierTag + statusBadge(item) + extraNew;
     const meta = [item.gender, item.season].filter(Boolean).map(function (v) {
       return "<span>" + esc(v) + "</span>";
     }).join("");
@@ -1451,6 +1681,11 @@
           if (item.product_id === id) item.followed = nowFollowed;
         });
       }
+      if (STATE.deals && Array.isArray(STATE.deals.items)) {
+        STATE.deals.items.forEach(function (item) {
+          if (item.product_id === id) item.followed = nowFollowed;
+        });
+      }
       toast(nowFollowed ? "已加入关注，之后会自动记录价格变化" : "已取消关注，历史价位记录仍保留", nowFollowed ? "success" : "info");
       syncStatusSilently();
     } catch (err) {
@@ -1510,6 +1745,13 @@
       refreshAll(target);
     } else if (action === "refresh-detail") {
       refreshDetail(target);
+    } else if (action === "filter-deals") {
+      switchDealTier(target.dataset.tier || "good");
+    } else if (action === "refresh-deals") {
+      refreshDeals(target);
+    } else if (action === "more-deals") {
+      STATE.dealVisibleCount += 24;
+      renderDealsGrid();
     } else if (action === "retry-route") {
       handleRoute();
     } else if (action === "load-more") {
@@ -1552,6 +1794,15 @@
     } else if (route.name === "watchlist") {
       setActiveNav("watchlist");
       renderWatchlistPage(token);
+    } else if (route.name === "deals") {
+      setActiveNav("deals");
+      renderDealsPage(route.tier, token);
+      apiFetch("/api/status").then(function (data) {
+        if (token === STATE.routeToken) {
+          STATE.status = data;
+          setNavCount(data.watchlist_count);
+        }
+      }).catch(function () {});
     } else if (route.name === "search") {
       setActiveNav("home");
       renderSearchPage(route.query, token);

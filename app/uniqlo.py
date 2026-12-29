@@ -518,6 +518,50 @@ class UniqloClient:
             total = len(items)
         return [item for item in items if isinstance(item, dict)], max(total, len(items))
 
+    async def search_by_identity(
+        self, identity: str, page: int = 1, page_size: int = 100
+    ) -> Tuple[List[Dict[str, Any]], int, int]:
+        """按促销身份（time_doptimal / concessional_rate）批量拉取当前折扣商品。"""
+        payload: Dict[str, Any] = {
+            "url": "/search.html?description=",
+            "pageInfo": {"page": page, "pageSize": page_size, "withSideBar": "Y"},
+            "belongTo": "pc",
+            "rank": "overall",
+            "priceRange": {"low": 0, "high": 0},
+            "color": [],
+            "size": [],
+            "season": [],
+            "material": [],
+            "sex": [],
+            "categoryFilter": {},
+            "identity": [identity],
+            "insiteDescription": "",
+            "exist": [],
+            "storeCode": "",
+            "productCodeList": [],
+            "categoryCode": "",
+            "searchFlag": True,
+            "description": "",
+        }
+        data = await self._request("POST", API_BASE + SEARCH_PATH, json_body=payload)
+        parts = data.get("resp")
+        if not isinstance(parts, list):
+            raise UpstreamError("官网折扣列表返回格式异常，请稍后重试")
+        items = parts[1] if len(parts) > 1 and isinstance(parts[1], list) else []
+        meta = parts[2] if len(parts) > 2 and isinstance(parts[2], dict) else {}
+        total_value = meta.get("productSum")
+        page_size_value = meta.get("pageSize")
+        try:
+            total = int(total_value) if total_value is not None else len(items)
+        except (TypeError, ValueError):
+            total = len(items)
+        try:
+            effective_page_size = int(page_size_value) if page_size_value is not None else page_size
+        except (TypeError, ValueError):
+            effective_page_size = page_size
+        effective_page_size = max(1, effective_page_size)
+        return [item for item in items if isinstance(item, dict)], max(total, len(items)), effective_page_size
+
     async def fetch_product(self, product_id: str) -> Dict[str, Any]:
         if not _PRODUCT_ID_RE.fullmatch(product_id or ""):
             raise ProductNotFound("商品标识无效")

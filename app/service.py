@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from .config import Settings
@@ -25,6 +26,37 @@ logger = logging.getLogger(__name__)
 
 PAGE_SIZE = 20
 MAX_PAGE = 50
+# 北京时间固定 UTC+8，无夏令时；用固定偏移避免依赖系统 tzdata（Windows 开发环境也能直接跑）。
+BEIJING_TZ = timezone(timedelta(hours=8))
+DEAL_LABELS = ("time_doptimal", "concessional_rate")
+DEAL_PAGE_SIZE = 100
+DEAL_GOOD_MAX = 0.50   # ≤5折：好价购买
+DEAL_NEEDED_MAX = 0.70  # 5～7折：按需购买；>7折：谨慎购买
+DEAL_TIER_LABELS = {"good": "好价购买", "needed": "按需购买", "cautious": "谨慎购买"}
+
+
+def classify_deal(price: Any, origin_price: Any) -> Optional[str]:
+    """按官网原价折扣力度分三档；无折扣/数据异常返回 None。"""
+    current = _num(price)
+    origin = _num(origin_price)
+    if current is None or origin is None or current <= 0 or origin <= 0 or current >= origin:
+        return None
+    ratio = float(current) / float(origin)
+    if ratio <= DEAL_GOOD_MAX:
+        return "good"
+    if ratio <= DEAL_NEEDED_MAX:
+        return "needed"
+    return "cautious"
+
+
+def _num(value: Any) -> Optional[float]:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return int(number) if number.is_integer() else round(number, 2)
 
 
 def compute_price_stats(snapshots: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -100,7 +132,9 @@ class PriceService:
         self.db = db
         self.upstream = upstream
         self.next_refresh_at: Optional[int] = None
+        self.next_deals_at: Optional[int] = None
         self._refresh_lock = asyncio.Lock()
+        self._deals_lock = asyncio.Lock()
 
     async def search(self, query: str, page: int = 1) -> Dict[str, Any]:
         query = " ".join((query or "").split())
@@ -301,6 +335,19 @@ class PriceService:
             if item["stats"].get("at_lowest") and item["stats"].get("trend") != "new"
         )
         last_refresh = self.db.get_last_refresh()
+        last_deal_run = self.db.get_last_deal_run(successful_only=True)
+        deals_summary = None
+        if last_deal_run and last_deal_run.get("scan_date"):
+            deals_summary = {
+                "scan_date": last_deal_run["scan_date"],
+                "captured_at": last_deal_run.get("finished_at"),
+                "total": int(last_deal_run.get("saved") or 0),
+                "counts": {
+                    "good": int(last_deal_run.get("good_count") or 0),
+                    "needed": int(last_deal_run.get("needed_count") or 0),
+                    "cautious": int(last_deal_run.get("cautious_count") or 0),
+                },
+            }
         return {
             "watchlist_count": len(items),
             "in_stock_count": in_stock,
@@ -312,7 +359,129 @@ class PriceService:
             "refresh_interval": self.settings.refresh_interval,
             "scheduler_enabled": self.settings.scheduler_enabled,
             "next_refresh_at": self.next_refresh_at,
+            "deals_interval": self.settings.deals_interval,
+            "next_deals_at": self.next_deals_at,
+            "deals": deals_summary,
             "now": int(time.time()),
+        }
+
+    async def scan_deals(self, trigger: str = "auto") -> Dict[str, Any]:
+        """每天扫描官网当前限时特优 / 超值精选商品，按折扣力度分三档保存。"""
+        async with self._deals_lock:
+            started_at = int(time.time())
+            run_id = self.db.create_deal_run(trigger, started_at)
+            try:
+                by_id: Dict[str, Dict[str, Any]] = {}
+                for identity in DEAL_LABELS:
+                    page = 1
+                    fetched = 0
+                    while page <= 50:
+                        raw_items, total, effective_page_size = await self.upstream.search_by_identity(
+                            identity, page=page, page_size=DEAL_PAGE_SIZE
+                        )
+                        if not raw_items:
+                            break
+                        for raw in raw_items:
+                            item = normalize_search_item(raw)
+                            if item is None:
+                                continue
+                            tier = classify_deal(item.get("price"), item.get("origin_price"))
+                            if tier is None:
+                                continue
+                            product_id = item["product_id"]
+                            # 同一商品若同时出现在两类促销里，保留先处理的限时特优标签。
+                            if product_id not in by_id:
+                                item["tier"] = tier
+                                by_id[product_id] = item
+                        fetched += len(raw_items)
+                        if fetched >= total:
+                            break
+                        page += 1
+                        await asyncio.sleep(0.2)
+                items = list(by_id.values())
+                if not items:
+                    raise UpstreamError("官网当前没有返回可用的折扣商品")
+                good_count = sum(1 for item in items if item["tier"] == "good")
+                needed_count = sum(1 for item in items if item["tier"] == "needed")
+                cautious_count = sum(1 for item in items if item["tier"] == "cautious")
+                scan_date = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
+                captured_at = int(time.time())
+                self.db.replace_daily_deals(scan_date, items, run_id, captured_at)
+                finished_at = int(time.time())
+                self.db.finish_deal_run(
+                    run_id,
+                    finished_at,
+                    len(items),
+                    len(items),
+                    good_count,
+                    needed_count,
+                    cautious_count,
+                    scan_date=scan_date,
+                )
+                self.next_deals_at = finished_at + self.settings.deals_interval
+                logger.info(
+                    "每日折扣扫描完成：%s 款（好价 %s / 按需 %s / 谨慎 %s）",
+                    len(items),
+                    good_count,
+                    needed_count,
+                    cautious_count,
+                )
+                return {
+                    "run_id": run_id,
+                    "trigger": trigger,
+                    "scan_date": scan_date,
+                    "total": len(items),
+                    "saved": len(items),
+                    "counts": {
+                        "all": len(items),
+                        "good": good_count,
+                        "needed": needed_count,
+                        "cautious": cautious_count,
+                    },
+                    "started_at": started_at,
+                    "finished_at": finished_at,
+                }
+            except asyncio.CancelledError:
+                self.db.finish_deal_run(run_id, int(time.time()), 0, 0, 0, 0, 0, error="cancelled")
+                raise
+            except Exception as exc:
+                message = exc.message if isinstance(exc, UpstreamError) else "折扣扫描失败，请稍后重试"
+                logger.warning("折扣扫描失败：%s", exc)
+                self.db.finish_deal_run(run_id, int(time.time()), 0, 0, 0, 0, 0, error=message)
+                if isinstance(exc, UpstreamError):
+                    raise
+                raise UpstreamError(message) from exc
+
+    def deals(self) -> Dict[str, Any]:
+        latest = self.db.get_latest_deals()
+        counts = {"all": 0, "good": 0, "needed": 0, "cautious": 0}
+        items: List[Dict[str, Any]] = []
+        if latest:
+            items = latest["items"]
+            for item in items:
+                item["followed"] = False
+            followed = self.db.list_following_ids()
+            for item in items:
+                item["followed"] = item["product_id"] in followed
+            counts["all"] = len(items)
+            counts["good"] = sum(1 for item in items if item["tier"] == "good")
+            counts["needed"] = sum(1 for item in items if item["tier"] == "needed")
+            counts["cautious"] = sum(1 for item in items if item["tier"] == "cautious")
+        last_run = self.db.get_last_deal_run()
+        return {
+            "scan_date": latest["scan_date"] if latest else None,
+            "captured_at": latest["captured_at"] if latest else None,
+            "total": len(items),
+            "counts": counts,
+            "items": items,
+            "last_run": last_run,
+            "interval": self.settings.deals_interval,
+            "next_scan_at": self.next_deals_at,
+            "tiers": {
+                "good": {"label": DEAL_TIER_LABELS["good"], "rule": "≤ 5折"},
+                "needed": {"label": DEAL_TIER_LABELS["needed"], "rule": "5折～7折"},
+                "cautious": {"label": DEAL_TIER_LABELS["cautious"], "rule": "> 7折"},
+            },
         }
 
     async def get_image(self, url: str) -> Tuple[bytes, str]:
@@ -440,4 +609,46 @@ async def scheduler_loop(service: PriceService) -> None:
         except Exception:
             logger.exception("自动刷新任务发生异常")
             service.next_refresh_at = int(time.time()) + service.settings.refresh_interval
+            await asyncio.sleep(60)
+
+
+async def deals_scheduler_loop(service: PriceService) -> None:
+    """进程内定时器：每天自动扫描一次官网当前折扣商品，按力度分三档。"""
+    logger.info("每日折扣力度扫描任务已启动，每 %s 秒一次", service.settings.deals_interval)
+    first_run_at = int(time.time()) + 12
+    while True:
+        try:
+            now = int(time.time())
+            last = service.db.get_last_deal_run()
+            if last and last.get("finished_at"):
+                if last.get("error"):
+                    # 扫描失败后 1 小时重试，避免偶发网络问题导致整天没有数据。
+                    next_at = int(last["finished_at"]) + min(3600, service.settings.deals_interval)
+                else:
+                    next_at = int(last["finished_at"]) + service.settings.deals_interval
+            else:
+                next_at = first_run_at
+            service.next_deals_at = next_at
+            delay = next_at - now
+            if delay > 0:
+                await asyncio.sleep(min(delay, 60))
+                continue
+            if service._deals_lock.locked():
+                await asyncio.sleep(5)
+                continue
+            logger.info("开始每日折扣力度扫描")
+            result = await service.scan_deals(trigger="auto")
+            logger.info(
+                "每日折扣力度扫描完成：共 %s 款（好价 %s / 按需 %s / 谨慎 %s）",
+                result["total"],
+                result["counts"]["good"],
+                result["counts"]["needed"],
+                result["counts"]["cautious"],
+            )
+        except asyncio.CancelledError:
+            logger.info("每日折扣力度扫描任务已停止")
+            raise
+        except Exception:
+            logger.exception("每日折扣力度扫描任务发生异常")
+            service.next_deals_at = int(time.time()) + min(3600, service.settings.deals_interval)
             await asyncio.sleep(60)

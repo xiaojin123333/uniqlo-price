@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .config import Settings, load_settings
 from .db import Database
-from .service import PriceService, scheduler_loop
+from .service import PriceService, deals_scheduler_loop, scheduler_loop
 from .uniqlo import ProductNotFound, UniqloClient, UpstreamError
 
 logger = logging.getLogger(__name__)
@@ -36,17 +36,19 @@ def create_app(settings: Optional[Settings] = None, upstream: Optional[UniqloCli
         app.state.service = service
         app.state.db = db
         app.state.upstream = client
-        scheduler_task: Optional[asyncio.Task] = None
+        scheduler_tasks: list = []
         if settings.scheduler_enabled:
-            scheduler_task = asyncio.create_task(scheduler_loop(service), name="uqprice-scheduler")
+            scheduler_tasks.append(asyncio.create_task(scheduler_loop(service), name="uqprice-scheduler"))
+            scheduler_tasks.append(asyncio.create_task(deals_scheduler_loop(service), name="uqprice-deals-scheduler"))
         logger.info("优衣查价 %s 已启动，数据文件：%s", __version__, settings.db_path)
         try:
             yield
         finally:
-            if scheduler_task is not None:
-                scheduler_task.cancel()
+            for task in scheduler_tasks:
+                task.cancel()
+            for task in scheduler_tasks:
                 try:
-                    await scheduler_task
+                    await task
                 except asyncio.CancelledError:
                     pass
             await client.aclose()
@@ -112,6 +114,24 @@ def create_app(settings: Optional[Settings] = None, upstream: Optional[UniqloCli
         except Exception:
             logger.exception("读取状态失败")
             raise HTTPException(status_code=500, detail="读取状态失败，请稍后重试")
+
+    @app.get("/api/deals")
+    async def deals(request: Request) -> dict:
+        try:
+            return service_of(request).deals()
+        except Exception:
+            logger.exception("读取折扣数据失败")
+            raise HTTPException(status_code=500, detail="读取折扣数据失败，请稍后重试")
+
+    @app.post("/api/deals/refresh")
+    async def refresh_deals(request: Request) -> dict:
+        try:
+            return await service_of(request).scan_deals(trigger="manual")
+        except UpstreamError as exc:
+            raise HTTPException(status_code=502, detail=exc.message)
+        except Exception:
+            logger.exception("折扣扫描失败")
+            raise HTTPException(status_code=500, detail="折扣扫描失败，请稍后重试")
 
     @app.get("/api/search")
     async def search(
