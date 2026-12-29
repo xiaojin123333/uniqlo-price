@@ -220,6 +220,14 @@ class GitHubDataSync:
                 "BatchMode=yes",
             ]
             env["GIT_SSH_COMMAND"] = " ".join(shlex.quote(part) for part in ssh_parts)
+        elif self.repo_url.startswith("https://") or self.repo_url.startswith("http://"):
+            # 中国大陆 VPS 上 GitHub SSH 端口经常不可达；HTTPS 使用 VPS 上已登录的 gh 凭据助手。
+            env["GIT_CONFIG_COUNT"] = "2"
+            env["GIT_CONFIG_KEY_0"] = "credential.helper"
+            env["GIT_CONFIG_VALUE_0"] = ""
+            env["GIT_CONFIG_KEY_1"] = "credential.helper"
+            env["GIT_CONFIG_VALUE_1"] = "!gh auth git-credential"
+            env["GH_PROMPT_DISABLED"] = "1"
         return env
 
     def _run(self, args: List[str], cwd: Path = None, check: bool = True, timeout: int = 120):
