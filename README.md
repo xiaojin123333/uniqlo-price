@@ -15,33 +15,26 @@
 
 ## 部署
 
-适用于带 systemd 的常见 Linux（Debian 11+ / Ubuntu 22.04+ / Rocky Linux 9+ 等），1 核 1G 内存即可。
+适用于带 systemd 的常见 Linux（Debian 11+ / Ubuntu 22.04+ / Rocky Linux 9+ 等），1 核 1G 内存即可，无需 Docker，也无需先安装 git。
+
+**一键安装 / 更新：**
 
 ```bash
-# 没有 git 先安装（已有可跳过）
-sudo apt-get update && sudo apt-get install -y git
-
-sudo git clone https://github.com/xiaojin123333/uniqlo-price.git /opt/uniqlo-price
-cd /opt/uniqlo-price
-sudo bash scripts/install.sh
+curl -fsSL https://raw.githubusercontent.com/xiaojin123333/uniqlo-price/main/install.sh -o install-uniqlo-price.sh && sudo bash install-uniqlo-price.sh
 ```
 
-需要访问密码或换端口时：
+脚本会自动下载最新源码、安装依赖、注册 systemd 服务并设置开机自启。重复执行同一条命令即可更新，`data/` 里的关注和价位记录会保留。
+
+需要访问密码或换端口时，在 `sudo bash` 命令后加参数即可：
 
 ```bash
-sudo bash scripts/install.sh --password '你的密码'   # 密码仅支持字母、数字和 @ . _ -
-sudo bash scripts/install.sh --port 9000            # 默认端口 8088
+sudo bash install-uniqlo-price.sh --password '你的密码'   # 密码仅支持字母、数字和 @ . _ -
+sudo bash install-uniqlo-price.sh --port 9000            # 默认端口 8088
 ```
 
 安装完成后访问 `http://你的VPS公网IP:8088`，并在云厂商安全组 / 防火墙放行对应的 TCP 端口。如果设置了访问密码，浏览器弹窗里用户名随意填，密码填你设置的值。
 
-更新：
-
-```bash
-cd /opt/uniqlo-price
-sudo git pull --ff-only
-sudo bash scripts/install.sh
-```
+如果 VPS 访问 GitHub 困难，也可以手动下载仓库压缩包上传到 VPS，解压后在项目目录执行 `sudo bash scripts/install.sh`。
 
 卸载：
 

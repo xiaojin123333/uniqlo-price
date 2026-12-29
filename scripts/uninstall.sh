@@ -94,7 +94,7 @@ if [[ "$PURGE" -eq 1 ]]; then
   log "彻底卸载完成（程序、数据、配置和专用系统用户均已清理）。"
 else
   if [[ -d "$INSTALL_DIR" ]]; then
-    for item in app app.new venv requirements.txt README.md docs docs.new .env .env.example scripts.new; do
+    for item in app app.new venv requirements.txt README.md docs docs.new .env .env.example scripts.new install.sh; do
       rm -rf "${INSTALL_DIR}/${item}"
     done
     if [[ -d "${INSTALL_DIR}/scripts" ]]; then

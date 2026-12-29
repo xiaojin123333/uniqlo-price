@@ -230,10 +230,14 @@ if [[ "$SOURCE_REAL" != "$INSTALL_REAL" ]]; then
     rm -rf "${INSTALL_DIR}/docs"
     mv "${INSTALL_DIR}/docs.new" "${INSTALL_DIR}/docs"
   fi
+  if [[ -f "${SOURCE_REAL}/install.sh" ]]; then
+    cp "${SOURCE_REAL}/install.sh" "${INSTALL_DIR}/install.sh"
+    chmod +x "${INSTALL_DIR}/install.sh" 2>/dev/null || true
+  fi
   chmod +x "${INSTALL_DIR}/scripts/"*.sh 2>/dev/null || true
 else
   log "检测到安装目录就是项目目录，跳过复制程序文件"
-  chmod +x "${INSTALL_DIR}/scripts/"*.sh 2>/dev/null || true
+  chmod +x "${INSTALL_DIR}/scripts/"*.sh "${INSTALL_DIR}/install.sh" 2>/dev/null || true
 fi
 chmod -R a+rX "${INSTALL_DIR}/app" 2>/dev/null || true
 
