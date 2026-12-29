@@ -448,8 +448,9 @@ UQ_ACCESS_PASSWORD=
 UQ_REQUEST_TIMEOUT=20
 # 是否启用定时自动刷新（1 开启 / 0 关闭）
 UQ_SCHEDULER=1
-# 每日折扣力度扫描间隔（秒），默认 86400 = 24 小时
-UQ_DEALS_INTERVAL=86400
+# 每日折扣力度扫描时间（北京时间），默认每天 08:15
+UQ_DEALS_HOUR=8
+UQ_DEALS_MINUTE=15
 # 如 VPS 访问官网需要经由代理，取消下一行注释并填写
 # UQ_PROXY=http://127.0.0.1:7890
 ENVEOF
@@ -466,7 +467,8 @@ upsert_env() {
 }
 upsert_env "UQ_PORT" "$PORT"
 upsert_env "UQ_REFRESH_INTERVAL" "$REFRESH_INTERVAL"
-grep -q '^UQ_DEALS_INTERVAL=' "$ENV_FILE" || upsert_env "UQ_DEALS_INTERVAL" "86400"
+grep -q '^UQ_DEALS_HOUR=' "$ENV_FILE" || upsert_env "UQ_DEALS_HOUR" "8"
+grep -q '^UQ_DEALS_MINUTE=' "$ENV_FILE" || upsert_env "UQ_DEALS_MINUTE" "15"
 if [[ "$PASSWORD_SET" -eq 1 ]]; then
   upsert_env "UQ_ACCESS_PASSWORD" "$PASSWORD"
 fi

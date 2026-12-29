@@ -7,17 +7,18 @@ from fastapi.testclient import TestClient
 
 from app.config import BASE_DIR, Settings
 from app.main import create_app
-from app.service import classify_deal
+from app.service import classify_deal, classify_deal_category, classify_deal_gender, next_daily_deal_ts
 
 
-def raw_item(product_id, code, name, price, origin, label="concessional_rate"):
+def raw_item(product_id, code, name, price, origin, label="concessional_rate", gender="男装"):
     return {
         "productCode": product_id,
         "code": code,
         "name4zhCN": name,
         "name": name,
         "productName4zhCN": name + " " + code,
-        "gender4zhCN": "男装",
+        "gender4zhCN": gender,
+        "sex": gender,
         "season4zhCN": "2026年冬季",
         "minPrice": price,
         "originPrice": origin,
@@ -49,12 +50,59 @@ def test_classify_deal_boundaries(price, origin, expected):
     assert classify_deal(price, origin) == expected
 
 
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("女装", "女装"),
+        ("男装", "男装"),
+        ("童装", "童装"),
+        ("女童", "童装"),
+        ("男童", "童装"),
+        ("婴幼儿", "婴幼儿"),
+        ("男女同款", "男女同款"),
+        ("", "其他"),
+        (None, "其他"),
+    ],
+)
+def test_classify_deal_gender(raw, expected):
+    assert classify_deal_gender(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "name,expected",
+    [
+        ("羽绒服/连帽外套", "羽绒服/棉服"),
+        ("PUFFTECH空气棉服茄克", "羽绒服/棉服"),
+        ("休闲茄克/外套", "外套"),
+        ("精纺美利奴羊毛圆领针织衫", "针织衫/开衫"),
+        ("男装SUPIMACOTTON衬衫", "衬衫"),
+        ("快干POLO衫/短袖", "POLO衫"),
+        ("UTKAWS卫衣/长袖", "卫衣/运动衫"),
+        ("摇粒绒半拉链套头衫", "卫衣/运动衫"),
+        ("AIRism棉质T恤", "T恤"),
+        ("Mickey＆Friends UT/长袖", "T恤"),
+        ("宽松直筒牛仔裤", "裤装"),
+        ("针织廓形长裤", "裤装"),
+        ("无袖连衣裙", "连衣裙"),
+        ("百褶半身裙", "裙装"),
+        ("AIRism无痕短裤", "内衣/家居服"),
+        ("HEATTECH袜子", "袜子/配件"),
+        ("UTKAWS玩偶挂件", "袜子/配件"),
+        ("柔软摇粒绒毛毯", "家居生活"),
+        ("压线爬爬服/长袖", "婴幼儿连体衣"),
+        ("未知的神秘单品", "其他"),
+    ],
+)
+def test_classify_deal_category(name, expected):
+    assert classify_deal_category(name) == expected
+
+
 class FakeDealUpstream:
     def __init__(self):
         self.calls = []
-        self.good = raw_item("u0000000000001", "500001", "好价测试外套", 199, 399, "time_doptimal")
-        self.needed = raw_item("u0000000000002", "500002", "按需测试上衣", 249, 399, "concessional_rate")
-        self.cautious = raw_item("u0000000000003", "500003", "谨慎测试裤子", 299, 399, "concessional_rate")
+        self.good = raw_item("u0000000000001", "500001", "好价测试外套", 199, 399, "time_doptimal", "男装")
+        self.needed = raw_item("u0000000000002", "500002", "按需测试衬衫", 249, 399, "concessional_rate", "女装")
+        self.cautious = raw_item("u0000000000003", "500003", "谨慎测试长裤", 299, 399, "concessional_rate", "男童")
         self.full_price = raw_item("u0000000000004", "500004", "原价测试袜子", 399, 399, "concessional_rate")
         self.closed = False
 
@@ -119,8 +167,14 @@ def test_deals_api_scan_tiers_dedupe_and_idempotency(tmp_path):
         assert good["origin_price"] == 399
         assert good["status_label"] == "限时特优"
         assert good["followed"] is False
+        assert good["gender_group"] == "男装"
+        assert good["category"] == "外套"
         assert good["image_url"].startswith("https://www.uniqlo.cn/hmall/test/")
         assert good["product_url"] == "https://www.uniqlo.cn/product-detail.html?productCode=u0000000000001"
+        assert data["items"][1]["gender_group"] == "女装"
+        assert data["items"][1]["category"] == "衬衫"
+        assert data["items"][2]["gender_group"] == "童装"
+        assert data["items"][2]["category"] == "裤装"
 
         status = client.get("/api/status").json()
         assert status["deals"] == {
@@ -130,7 +184,10 @@ def test_deals_api_scan_tiers_dedupe_and_idempotency(tmp_path):
             "counts": {"good": 1, "needed": 1, "cautious": 1},
         }
         assert status["deals_interval"] == 86400
+        assert status["deals_schedule"] == "08:15"
+        assert data["schedule"] == "08:15"
         assert status["next_deals_at"] is not None
+        assert status["next_deals_at"] == next_daily_deal_ts(data["captured_at"], 8, 15)
 
         # 同一天再次扫描：整天替换，不产生重复行
         res2 = client.post("/api/deals/refresh")

@@ -62,6 +62,8 @@ class Settings:
     port: int = 8088
     refresh_interval: int = 21600
     deals_interval: int = 86400
+    deals_hour: int = 8
+    deals_minute: int = 15
     access_password: str = ""
     scheduler_enabled: bool = True
     request_timeout: float = 20.0
@@ -84,9 +86,9 @@ def load_settings() -> Settings:
     interval = _env_int("UQ_REFRESH_INTERVAL", 21600)
     # 自用工具：最低 5 分钟，避免配置失误后频繁请求官网。
     interval = max(300, interval)
-    deals_interval = _env_int("UQ_DEALS_INTERVAL", 86400)
-    # 全站折扣扫描每天一次；最低 1 小时，避免误配成高频抓取官网。
-    deals_interval = max(3600, deals_interval)
+    # 全站折扣扫描固定每天一次（北京时间），默认 08:15，官网促销通常在早上更新。
+    deals_hour = min(23, max(0, _env_int("UQ_DEALS_HOUR", 8)))
+    deals_minute = min(59, max(0, _env_int("UQ_DEALS_MINUTE", 15)))
     port = _env_int("UQ_PORT", 8088)
     port = min(65535, max(1, port))
     timeout = _env_float("UQ_REQUEST_TIMEOUT", 20.0)
@@ -98,7 +100,9 @@ def load_settings() -> Settings:
         host=os.environ.get("UQ_HOST", "0.0.0.0").strip() or "0.0.0.0",
         port=port,
         refresh_interval=interval,
-        deals_interval=deals_interval,
+        deals_interval=86400,
+        deals_hour=deals_hour,
+        deals_minute=deals_minute,
         access_password=os.environ.get("UQ_ACCESS_PASSWORD", "").strip(),
         scheduler_enabled=_env_bool("UQ_SCHEDULER", True),
         request_timeout=timeout,

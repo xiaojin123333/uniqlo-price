@@ -34,6 +34,34 @@ DEAL_PAGE_SIZE = 100
 DEAL_GOOD_MAX = 0.50   # ≤5折：好价购买
 DEAL_NEEDED_MAX = 0.70  # 5～7折：按需购买；>7折：谨慎购买
 DEAL_TIER_LABELS = {"good": "好价购买", "needed": "按需购买", "cautious": "谨慎购买"}
+DEAL_GENDER_ORDER = ("女装", "男装", "童装", "婴幼儿")
+
+# 按商品名称关键词归到具体品类，优先匹配更明确的品类；官网没有返回统一的单品类名称。
+DEAL_CATEGORY_RULES = (
+    ("袜子/配件", ("袜", "连裤袜", "帽子", "围巾", "手套", "背包", "拎包", "挎包", "包袋", "皮带", "腰带", "太阳镜", "眼镜", "袖套", "配件", "挂件", "玩偶", "雨伞")),
+    ("家居生活", ("毛毯", "毛巾", "浴巾", "床品", "被套", "枕头", "枕套", "地垫", "抱枕", "收纳")),
+    ("婴幼儿连体衣", ("爬爬服", "包臀衣", "连体衣", "哈衣", "蝴蝶衣", "新生儿服装", "生育贺礼")),
+    ("连衣裙", ("连衣裙",)),
+    ("裙装", ("半身裙", "短裙", "长裙", "裙裤", "半裙", "裙")),
+    ("羽绒服/棉服", ("羽绒", "棉服", "空气棉", "PUFFTECH", "新世代科技棉服")),
+    ("外套", ("外套", "茄克", "夹克", "风衣", "大衣", "西装", "派克", "冲锋衣", "斗篷")),
+    ("内衣/家居服", ("起居", "睡衣", "家居", "浴袍", "内衣", "内裤", "无痕短裤", "平脚短裤", "针织短裤", "文胸", "BRA", "胸罩", "背心", "吊带", "打底裤", "紧身裤", "套装")),
+    ("裤装", ("裤",)),
+    ("POLO衫", ("POLO",)),
+    ("衬衫", ("衬衫",)),
+    ("卫衣/运动衫", ("卫衣", "运动衫", "连帽衫", "运动开衫", "套头衫", "半拉链")),
+    ("T恤", ("T恤", "UT")),
+    ("针织衫/开衫", ("针织", "开衫", "毛衣", "羊绒", "美利奴", "舒芙蕾")),
+)
+
+
+def next_daily_deal_ts(now_ts: int, hour: int, minute: int) -> int:
+    """返回 now_ts 之后下一个北京时间 hour:minute 的时间戳。"""
+    now_dt = datetime.fromtimestamp(int(now_ts), BEIJING_TZ)
+    scheduled = now_dt.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if int(scheduled.timestamp()) <= int(now_ts):
+        scheduled += timedelta(days=1)
+    return int(scheduled.timestamp())
 
 
 def classify_deal(price: Any, origin_price: Any) -> Optional[str]:
@@ -48,6 +76,32 @@ def classify_deal(price: Any, origin_price: Any) -> Optional[str]:
     if ratio <= DEAL_NEEDED_MAX:
         return "needed"
     return "cautious"
+
+
+def classify_deal_gender(gender: Any) -> str:
+    """把官网的适用人群归并为女装 / 男装 / 童装 / 婴幼儿。"""
+    text = str(gender or "")
+    if "婴" in text or "幼儿" in text:
+        return "婴幼儿"
+    if "童" in text:
+        return "童装"
+    if "男" in text and "女" in text:
+        return "男女同款"
+    if "女" in text:
+        return "女装"
+    if "男" in text:
+        return "男装"
+    return "其他"
+
+
+def classify_deal_category(name: Any) -> str:
+    """根据官网商品名称归到具体品类，用于折扣页的品类筛选。"""
+    text = str(name or "").upper()
+    for category, keywords in DEAL_CATEGORY_RULES:
+        for keyword in keywords:
+            if keyword.upper() in text:
+                return category
+    return "其他"
 
 
 def _num(value: Any) -> Optional[float]:
@@ -363,6 +417,7 @@ class PriceService:
             "scheduler_enabled": self.settings.scheduler_enabled,
             "next_refresh_at": self.next_refresh_at,
             "deals_interval": self.settings.deals_interval,
+            "deals_schedule": f"{self.settings.deals_hour:02d}:{self.settings.deals_minute:02d}",
             "next_deals_at": self.next_deals_at,
             "deals": deals_summary,
             "now": int(time.time()),
@@ -395,6 +450,8 @@ class PriceService:
                             # 同一商品若同时出现在两类促销里，保留先处理的限时特优标签。
                             if product_id not in by_id:
                                 item["tier"] = tier
+                                item["gender_group"] = classify_deal_gender(item.get("gender"))
+                                item["category"] = classify_deal_category(item.get("name"))
                                 by_id[product_id] = item
                         fetched += len(raw_items)
                         if fetched >= total:
@@ -421,7 +478,9 @@ class PriceService:
                     cautious_count,
                     scan_date=scan_date,
                 )
-                self.next_deals_at = finished_at + self.settings.deals_interval
+                self.next_deals_at = next_daily_deal_ts(
+                    finished_at, self.settings.deals_hour, self.settings.deals_minute
+                )
                 logger.info(
                     "每日折扣扫描完成：%s 款（好价 %s / 按需 %s / 谨慎 %s）",
                     len(items),
@@ -480,6 +539,7 @@ class PriceService:
             "items": items,
             "last_run": last_run,
             "interval": self.settings.deals_interval,
+            "schedule": f"{self.settings.deals_hour:02d}:{self.settings.deals_minute:02d}",
             "next_scan_at": self.next_deals_at,
             "tiers": {
                 "good": {"label": DEAL_TIER_LABELS["good"], "rule": "≤ 5折"},
@@ -617,21 +677,48 @@ async def scheduler_loop(service: PriceService) -> None:
 
 
 async def deals_scheduler_loop(service: PriceService) -> None:
-    """进程内定时器：每天自动扫描一次官网当前折扣商品，按力度分三档。"""
-    logger.info("每日折扣力度扫描任务已启动，每 %s 秒一次", service.settings.deals_interval)
-    first_run_at = int(time.time()) + 12
+    """进程内定时器：每天北京时间固定时刻（默认 08:15）扫描官网折扣商品。"""
+    logger.info(
+        "每日折扣力度扫描任务已启动，每天 %02d:%02d（北京时间）执行",
+        service.settings.deals_hour,
+        service.settings.deals_minute,
+    )
+    startup_at = int(time.time())
     while True:
         try:
             now = int(time.time())
-            last = service.db.get_last_deal_run()
-            if last and last.get("finished_at"):
-                if last.get("error"):
-                    # 扫描失败后 1 小时重试，避免偶发网络问题导致整天没有数据。
-                    next_at = int(last["finished_at"]) + min(3600, service.settings.deals_interval)
-                else:
-                    next_at = int(last["finished_at"]) + service.settings.deals_interval
+            now_dt = datetime.fromtimestamp(now, BEIJING_TZ)
+            today = now_dt.strftime("%Y-%m-%d")
+            scheduled_dt = now_dt.replace(
+                hour=service.settings.deals_hour,
+                minute=service.settings.deals_minute,
+                second=0,
+                microsecond=0,
+            )
+            scheduled_ts = int(scheduled_dt.timestamp())
+            last_ok = service.db.get_last_deal_run(successful_only=True)
+            last_any = service.db.get_last_deal_run()
+            last_ok_date = last_ok.get("scan_date") if last_ok else None
+            last_ok_finished = int(last_ok.get("finished_at") or 0) if last_ok else 0
+            today_satisfied = (
+                last_ok_date == today and last_ok_finished >= scheduled_ts
+            )
+
+            if (
+                not today_satisfied
+                and last_any
+                and last_any.get("error")
+                and last_any.get("finished_at")
+            ):
+                # 今天的扫描失败了：1 小时后重试，避免偶发网络问题导致今天没有数据。
+                next_at = int(last_any["finished_at"]) + 3600
+            elif today_satisfied:
+                # 今天到点后已经成功扫描过：排到明天同一时刻。
+                next_at = int((scheduled_dt + timedelta(days=1)).timestamp())
             else:
-                next_at = first_run_at
+                # 今天还没扫描：到点执行；如果启动时已经过了今天的时刻，
+                # 则在启动后 12 秒补扫（用固定 startup_at，避免反复重置等待）。
+                next_at = max(scheduled_ts, startup_at + 12)
             service.next_deals_at = next_at
             delay = next_at - now
             if delay > 0:
@@ -654,5 +741,5 @@ async def deals_scheduler_loop(service: PriceService) -> None:
             raise
         except Exception:
             logger.exception("每日折扣力度扫描任务发生异常")
-            service.next_deals_at = int(time.time()) + min(3600, service.settings.deals_interval)
+            service.next_deals_at = int(time.time()) + 3600
             await asyncio.sleep(60)

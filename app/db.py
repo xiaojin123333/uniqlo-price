@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS products (
     name TEXT NOT NULL DEFAULT '',
     full_name TEXT NOT NULL DEFAULT '',
     gender TEXT NOT NULL DEFAULT '',
+    gender_group TEXT NOT NULL DEFAULT '',
     season TEXT NOT NULL DEFAULT '',
     price REAL NOT NULL DEFAULT 0,
     max_price REAL,
@@ -90,6 +91,7 @@ CREATE TABLE IF NOT EXISTS daily_deals (
     label TEXT NOT NULL DEFAULT '',
     status_label TEXT NOT NULL DEFAULT '',
     tier TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
     image_url TEXT NOT NULL DEFAULT '',
     product_url TEXT NOT NULL DEFAULT '',
     promo_end INTEGER,
@@ -128,6 +130,14 @@ class Database:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("PRAGMA synchronous = NORMAL")
             conn.executescript(SCHEMA)
+            # 兼容旧版本数据库：给已存在的 daily_deals 表补充后来新增的字段。
+            existing = {
+                row["name"] for row in conn.execute("PRAGMA table_info(daily_deals)").fetchall()
+            }
+            if "gender_group" not in existing:
+                conn.execute("ALTER TABLE daily_deals ADD COLUMN gender_group TEXT NOT NULL DEFAULT ''")
+            if "category" not in existing:
+                conn.execute("ALTER TABLE daily_deals ADD COLUMN category TEXT NOT NULL DEFAULT ''")
             conn.commit()
         finally:
             conn.close()
@@ -443,10 +453,10 @@ class Database:
             conn.executemany(
                 """
                 INSERT INTO daily_deals (
-                    scan_date, run_id, product_id, code, name, full_name, gender, season,
-                    price, origin_price, discount, label, status_label, tier,
+                    scan_date, run_id, product_id, code, name, full_name, gender, gender_group, season,
+                    price, origin_price, discount, label, status_label, tier, category,
                     image_url, product_url, promo_end, captured_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -457,6 +467,7 @@ class Database:
                         item.get("name", ""),
                         item.get("full_name", ""),
                         item.get("gender", ""),
+                        item.get("gender_group", ""),
                         item.get("season", ""),
                         item.get("price", 0),
                         item.get("origin_price", 0),
@@ -464,6 +475,7 @@ class Database:
                         item.get("label", ""),
                         item.get("status_label", ""),
                         item.get("tier", "cautious"),
+                        item.get("category", "其他"),
                         item.get("image_url", ""),
                         item.get("product_url", ""),
                         item.get("promo_end"),
@@ -500,8 +512,8 @@ class Database:
                 return None
             rows = conn.execute(
                 """
-                SELECT scan_date, product_id, code, name, full_name, gender, season,
-                       price, origin_price, discount, label, status_label, tier,
+                SELECT scan_date, product_id, code, name, full_name, gender, gender_group, season,
+                       price, origin_price, discount, label, status_label, tier, category,
                        image_url, product_url, promo_end, captured_at
                 FROM daily_deals
                 WHERE scan_date = ?

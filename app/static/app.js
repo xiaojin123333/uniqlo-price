@@ -73,6 +73,7 @@
     cautious: "谨慎购买",
   };
   const DEAL_TIER_ORDER = ["good", "needed", "cautious", "all"];
+  const DEAL_GENDER_ORDER = ["女装", "男装", "童装", "婴幼儿"];
 
   const COLOR_MAP = [
     ["米白", "#efe6d2"],
@@ -142,6 +143,8 @@
     detail: null,
     deals: null,
     dealFilterTier: "good",
+    dealGender: "all",
+    dealCategory: "all",
     dealVisibleCount: 24,
     dealsRefreshing: false,
     pendingIds: new Set(),
@@ -794,7 +797,7 @@
           "<div>" +
             '<p class="eyebrow">DAILY DEALS</p>' +
             "<h2>今日折扣力度</h2>" +
-            '<p class="home-deals-sub">每天扫描一次 · ' + esc(fmtRelative(deals.captured_at)) + "更新 · 共 " + fmtCount(deals.total) + " 款折扣商品</p>" +
+            '<p class="home-deals-sub">每天 ' + esc((status && status.deals_schedule) || "08:15") + " 扫描 · " + esc(fmtRelative(deals.captured_at)) + "更新 · 共 " + fmtCount(deals.total) + " 款折扣商品</p>" +
           "</div>" +
           '<a class="btn btn-outline btn-sm" href="#/deals">查看全部 →</a>' +
         "</div>" +
@@ -809,6 +812,8 @@
 
   async function renderDealsPage(tier, token) {
     STATE.dealFilterTier = DEAL_TIER_ORDER.indexOf(tier) !== -1 ? tier : "good";
+    STATE.dealGender = "all";
+    STATE.dealCategory = "all";
     STATE.dealVisibleCount = 24;
     mainEl.innerHTML =
       '<div class="view deals-view">' +
@@ -861,15 +866,65 @@
     const counts = d.counts || {};
     area.innerHTML =
       '<div class="deals-toolbar">' +
-        '<div class="deals-meta"><span class="live-dot"></span>扫描于 ' + esc(fmtDateTime(d.captured_at)) + " · 共 <strong>" + fmtCount(d.total) + "</strong> 款折扣商品</div>" +
+        '<div class="deals-meta"><span class="live-dot"></span>每天 ' + esc(d.schedule || "08:15") + " 自动扫描 · 本次扫描于 " + esc(fmtDateTime(d.captured_at)) + " · 共 <strong>" + fmtCount(d.total) + "</strong> 款折扣商品</div>" +
         '<button class="btn btn-soft btn-sm" type="button" data-action="refresh-deals" id="refreshDealsBtn">' + icon("refresh") + '<span class="refresh-label">重新扫描</span></button>' +
       "</div>" +
       '<div class="tier-tabs" role="tablist" aria-label="折扣力度分档">' +
         ["good", "needed", "cautious", "all"].map(function (tier) { return tierTabHtml(tier, counts); }).join("") +
       "</div>" +
       '<p class="tier-explain" id="tierExplain"></p>' +
+      '<div id="dealsFilters"></div>' +
       '<div id="dealsGrid"></div>';
     renderDealsGrid();
+  }
+
+  function dealFilterChipHtml(action, value, label, count, active) {
+    return (
+      '<button class="filter-chip' + (active ? " is-active" : "") + '" type="button" data-action="' + action + '" data-value="' + esc(value) + '" aria-pressed="' + (active ? "true" : "false") + '">' +
+        esc(label) + '<span class="filter-chip-count">' + fmtCount(count) + "</span>" +
+      "</button>"
+    );
+  }
+
+  function renderDealFacets(tierItems) {
+    const wrap = document.getElementById("dealsFilters");
+    if (!wrap) return;
+    const genderCounts = {};
+    tierItems.forEach(function (item) {
+      const key = item.gender_group || item.gender || "其他";
+      genderCounts[key] = (genderCounts[key] || 0) + 1;
+    });
+    const genderKeys = DEAL_GENDER_ORDER.filter(function (key) { return genderCounts[key]; }).concat(
+      Object.keys(genderCounts).filter(function (key) { return DEAL_GENDER_ORDER.indexOf(key) === -1 && genderCounts[key]; })
+    );
+    if (STATE.dealGender !== "all" && !genderCounts[STATE.dealGender]) STATE.dealGender = "all";
+    const genderFiltered = STATE.dealGender === "all"
+      ? tierItems
+      : tierItems.filter(function (item) { return (item.gender_group || item.gender || "其他") === STATE.dealGender; });
+
+    const categoryCounts = {};
+    genderFiltered.forEach(function (item) {
+      const key = item.category || "其他";
+      categoryCounts[key] = (categoryCounts[key] || 0) + 1;
+    });
+    if (STATE.dealCategory !== "all" && !categoryCounts[STATE.dealCategory]) STATE.dealCategory = "all";
+    const categoryKeys = Object.keys(categoryCounts).sort(function (a, b) {
+      return categoryCounts[b] - categoryCounts[a] || a.localeCompare(b, "zh-CN");
+    });
+
+    const genderChips = [dealFilterChipHtml("filter-deal-gender", "all", "全部", tierItems.length, STATE.dealGender === "all")]
+      .concat(genderKeys.map(function (key) {
+        return dealFilterChipHtml("filter-deal-gender", key, key, genderCounts[key], STATE.dealGender === key);
+      })).join("");
+    const categoryChips = [dealFilterChipHtml("filter-deal-category", "all", "全部", genderFiltered.length, STATE.dealCategory === "all")]
+      .concat(categoryKeys.map(function (key) {
+        return dealFilterChipHtml("filter-deal-category", key, key, categoryCounts[key], STATE.dealCategory === key);
+      })).join("");
+
+    wrap.className = "deal-filters";
+    wrap.innerHTML =
+      '<div class="deal-filter-row"><span class="deal-filter-label">人群</span><div class="deal-filter-options" role="group" aria-label="按人群筛选">' + genderChips + "</div></div>" +
+      '<div class="deal-filter-row"><span class="deal-filter-label">品类</span><div class="deal-filter-options" role="group" aria-label="按品类筛选">' + categoryChips + "</div></div>";
   }
 
   function renderDealsGrid() {
@@ -880,18 +935,33 @@
     const tier = STATE.dealFilterTier;
     const info = DEAL_TIER_INFO[tier];
     const allItems = d.items || [];
-    const filtered = tier === "all" ? allItems : allItems.filter(function (item) { return item.tier === tier; });
+    const tierItems = tier === "all" ? allItems : allItems.filter(function (item) { return item.tier === tier; });
     if (explain) {
       explain.innerHTML = '<span class="tier-explain-label">' + esc(info.title) + "</span><span>" + esc(info.desc) + "</span>";
     }
+    renderDealFacets(tierItems);
+    const gender = STATE.dealGender;
+    const category = STATE.dealCategory;
+    const filtered = tierItems.filter(function (item) {
+      const itemGender = item.gender_group || item.gender || "其他";
+      const itemCategory = item.category || "其他";
+      return (gender === "all" || itemGender === gender) && (category === "all" || itemCategory === category);
+    });
     if (!filtered.length) {
-      grid.innerHTML = '<div class="state-card"><h3>这一档暂时没有商品</h3><p>可以切换到其它档位看看。</p></div>';
+      grid.innerHTML =
+        '<div class="state-card">' +
+          "<h3>当前筛选下没有商品</h3>" +
+          "<p>可以换个人群、品类或折扣档位看看。</p>" +
+          '<div class="state-actions"><button class="btn btn-soft btn-sm" type="button" data-action="reset-deal-filters">重置筛选</button></div>' +
+        "</div>";
       return;
     }
     const shown = filtered.slice(0, STATE.dealVisibleCount);
+    const hasFilter = gender !== "all" || category !== "all";
+    const countPrefix = hasFilter ? "筛选出" : "这一档共";
     let html =
       '<div class="results-bar">' +
-        '<span class="results-count">这一档共 <strong>' + fmtCount(filtered.length) + "</strong> 款" + (filtered.length > shown.length ? "，当前显示 " + shown.length + " 款" : "") + "</span>" +
+        '<span class="results-count">' + countPrefix + ' <strong>' + fmtCount(filtered.length) + "</strong> 款" + (filtered.length > shown.length ? "，当前显示 " + shown.length + " 款" : "") + "</span>" +
         '<span class="results-note">按折扣力度从低到高排列，越靠前折扣越大</span>' +
       "</div>" +
       '<div class="product-grid">' + shown.map(productCardHtml).join("") + "</div>";
@@ -907,6 +977,8 @@
   function switchDealTier(tier) {
     if (DEAL_TIER_ORDER.indexOf(tier) === -1) return;
     STATE.dealFilterTier = tier;
+    STATE.dealGender = "all";
+    STATE.dealCategory = "all";
     STATE.dealVisibleCount = 24;
     try {
       history.replaceState(null, "", "#/deals/" + tier);
@@ -928,7 +1000,10 @@
       btn.disabled = true;
       btn.classList.add("is-loading");
       const label = btn.querySelector(".refresh-label");
-      if (label) label.textContent = "扫描中…";
+      if (label) {
+        btn.dataset.originalLabel = label.textContent;
+        label.textContent = "扫描中…";
+      }
     });
     try {
       await apiFetch("/api/deals/refresh", { method: "POST" });
@@ -947,7 +1022,7 @@
         btn.disabled = false;
         btn.classList.remove("is-loading");
         const label = btn.querySelector(".refresh-label");
-        if (label) label.textContent = label.textContent.indexOf("立即") !== -1 ? "立即扫描" : "重新扫描";
+        if (label) label.textContent = btn.dataset.originalLabel || "重新扫描";
       });
     }
   }
@@ -975,9 +1050,11 @@
       ? '<span class="tag tag-tier-' + item.tier + '">' + esc(DEAL_TIER_LABELS[item.tier]) + "</span>"
       : "";
     const badges = tierTag + statusBadge(item) + extraNew;
-    const meta = [item.gender, item.season].filter(Boolean).map(function (v) {
-      return "<span>" + esc(v) + "</span>";
-    }).join("");
+    const metaParts = [];
+    if (item.category) metaParts.push('<span class="card-cat">' + esc(item.category) + "</span>");
+    if (item.gender) metaParts.push("<span>" + esc(item.gender) + "</span>");
+    if (item.season) metaParts.push("<span>" + esc(item.season) + "</span>");
+    const meta = metaParts.join("");
     return (
       '<article class="product-card" data-product-id="' + esc(item.product_id) + '">' +
         '<a class="card-media" href="#/product/' + encodeURIComponent(item.product_id) + '" aria-label="查看 ' + esc(item.name) + ' 详情">' +
@@ -1747,6 +1824,20 @@
       refreshDetail(target);
     } else if (action === "filter-deals") {
       switchDealTier(target.dataset.tier || "good");
+    } else if (action === "filter-deal-gender") {
+      STATE.dealGender = target.dataset.value || "all";
+      STATE.dealCategory = "all";
+      STATE.dealVisibleCount = 24;
+      renderDealsGrid();
+    } else if (action === "filter-deal-category") {
+      STATE.dealCategory = target.dataset.value || "all";
+      STATE.dealVisibleCount = 24;
+      renderDealsGrid();
+    } else if (action === "reset-deal-filters") {
+      STATE.dealGender = "all";
+      STATE.dealCategory = "all";
+      STATE.dealVisibleCount = 24;
+      renderDealsGrid();
     } else if (action === "refresh-deals") {
       refreshDeals(target);
     } else if (action === "more-deals") {

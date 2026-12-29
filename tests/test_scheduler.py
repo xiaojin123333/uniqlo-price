@@ -65,25 +65,31 @@ def test_scheduler_first_run_fires_without_previous_refresh(monkeypatch):
 class FakeDealsSchedulerService:
     def __init__(self, clock):
         self.clock = clock
-        self.settings = SimpleNamespace(deals_interval=86400)
+        self.settings = SimpleNamespace(deals_interval=86400, deals_hour=8, deals_minute=15)
         self._deals_lock = SimpleNamespace(locked=lambda: False)
         self.next_deals_at = None
-        self.last_finished = None
+        self.last_run = None
         self.calls = []
         self.db = self
 
-    def get_last_deal_run(self):
-        if self.last_finished is None:
+    def get_last_deal_run(self, successful_only=False):
+        if self.last_run is None:
             return None
-        return {"finished_at": self.last_finished, "error": None}
+        if successful_only and self.last_run.get("error"):
+            return None
+        return self.last_run
 
     async def scan_deals(self, trigger="auto"):
         self.calls.append((trigger, self.clock["now"]))
-        self.last_finished = int(self.clock["now"])
+        self.last_run = {
+            "finished_at": int(self.clock["now"]),
+            "error": None,
+            "scan_date": "1970-01-01",
+        }
         return {"total": 3, "counts": {"good": 1, "needed": 1, "cautious": 1}}
 
 
-def test_deals_scheduler_first_run_fires_and_schedules_next_day(monkeypatch):
+def test_deals_scheduler_first_run_fires_and_schedules_next_morning(monkeypatch):
     clock = {"now": 2000.0}
     monkeypatch.setattr(service_module.time, "time", lambda: clock["now"])
     real_sleep = asyncio.sleep
@@ -105,7 +111,9 @@ def test_deals_scheduler_first_run_fires_and_schedules_next_day(monkeypatch):
         assert fake.calls[0] == ("auto", 2012.0)
         for _ in range(20):
             await real_sleep(0)
-        assert fake.next_deals_at == 2012 + 86400
+        # 2012 秒是北京时间 1970-01-01 08:33:32，过了 08:15；
+        # 下一次固定为次日（1970-01-02）北京时间 08:15，即 epoch 87300。
+        assert fake.next_deals_at == 87300
         task.cancel()
         try:
             await task
