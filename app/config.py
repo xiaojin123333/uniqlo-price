@@ -64,6 +64,11 @@ class Settings:
     deals_interval: int = 86400
     deals_hour: int = 8
     deals_minute: int = 15
+    github_sync: bool = False
+    github_repo_url: str = "git@github.com:xiaojin123333/uniqlo-price.git"
+    github_branch: str = "data"
+    github_key_path: str = ""
+    github_sync_dir: str = ""
     access_password: str = ""
     scheduler_enabled: bool = True
     request_timeout: float = 20.0
@@ -94,6 +99,11 @@ def load_settings() -> Settings:
     timeout = _env_float("UQ_REQUEST_TIMEOUT", 20.0)
     timeout = min(60.0, max(5.0, timeout))
     proxy = os.environ.get("UQ_PROXY", "").strip() or None
+    github_sync = _env_bool("UQ_GITHUB_SYNC", False)
+    github_repo_url = os.environ.get("UQ_GITHUB_REPO", "").strip() or "git@github.com:xiaojin123333/uniqlo-price.git"
+    github_branch = os.environ.get("UQ_GITHUB_BRANCH", "data").strip() or "data"
+    github_key_path = os.environ.get("UQ_GITHUB_KEY", "").strip() or str(BASE_DIR / "secrets" / "github_deploy_key")
+    github_sync_dir = os.environ.get("UQ_GITHUB_SYNC_DIR", "").strip() or str(data_dir / "github-sync")
     return Settings(
         base_dir=BASE_DIR,
         data_dir=data_dir,
@@ -103,6 +113,11 @@ def load_settings() -> Settings:
         deals_interval=86400,
         deals_hour=deals_hour,
         deals_minute=deals_minute,
+        github_sync=github_sync,
+        github_repo_url=github_repo_url,
+        github_branch=github_branch,
+        github_key_path=github_key_path,
+        github_sync_dir=github_sync_dir,
         access_password=os.environ.get("UQ_ACCESS_PASSWORD", "").strip(),
         scheduler_enabled=_env_bool("UQ_SCHEDULER", True),
         request_timeout=timeout,

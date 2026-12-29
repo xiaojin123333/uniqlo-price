@@ -40,6 +40,8 @@ def create_app(settings: Optional[Settings] = None, upstream: Optional[UniqloCli
         if settings.scheduler_enabled:
             scheduler_tasks.append(asyncio.create_task(scheduler_loop(service), name="uqprice-scheduler"))
             scheduler_tasks.append(asyncio.create_task(deals_scheduler_loop(service), name="uqprice-deals-scheduler"))
+        if service.github_sync.enabled:
+            scheduler_tasks.append(asyncio.create_task(service.sync_github_on_startup(), name="uqprice-github-startup-sync"))
         logger.info("优衣查价 %s 已启动，数据文件：%s", __version__, settings.db_path)
         try:
             yield

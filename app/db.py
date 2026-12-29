@@ -510,21 +510,44 @@ class Database:
             scan_date = latest["d"] if latest else None
             if not scan_date:
                 return None
+            return self._deals_for_date(conn, scan_date)
+        finally:
+            conn.close()
+
+    def _deals_for_date(self, conn: sqlite3.Connection, scan_date: str) -> Dict[str, Any]:
+        rows = conn.execute(
+            """
+            SELECT scan_date, product_id, code, name, full_name, gender, gender_group, season,
+                   price, origin_price, discount, label, status_label, tier, category,
+                   image_url, product_url, promo_end, captured_at
+            FROM daily_deals
+            WHERE scan_date = ?
+            ORDER BY
+                CASE tier WHEN 'good' THEN 0 WHEN 'needed' THEN 1 ELSE 2 END,
+                discount ASC, price ASC, code ASC
+            """,
+            (scan_date,),
+        ).fetchall()
+        items = [dict(row) for row in rows]
+        captured_at = max((int(item["captured_at"] or 0) for item in items), default=0)
+        return {"scan_date": scan_date, "captured_at": captured_at or None, "items": items}
+
+    def get_deal_dates(self) -> List[str]:
+        conn = self._connect()
+        try:
             rows = conn.execute(
-                """
-                SELECT scan_date, product_id, code, name, full_name, gender, gender_group, season,
-                       price, origin_price, discount, label, status_label, tier, category,
-                       image_url, product_url, promo_end, captured_at
-                FROM daily_deals
-                WHERE scan_date = ?
-                ORDER BY
-                    CASE tier WHEN 'good' THEN 0 WHEN 'needed' THEN 1 ELSE 2 END,
-                    discount ASC, price ASC, code ASC
-                """,
-                (scan_date,),
+                "SELECT DISTINCT scan_date FROM daily_deals ORDER BY scan_date ASC"
             ).fetchall()
-            items = [dict(row) for row in rows]
-            captured_at = max((int(item["captured_at"] or 0) for item in items), default=0)
-            return {"scan_date": scan_date, "captured_at": captured_at or None, "items": items}
+            return [str(row["scan_date"]) for row in rows]
+        finally:
+            conn.close()
+
+    def get_deals_for_date(self, scan_date: str) -> Optional[Dict[str, Any]]:
+        conn = self._connect()
+        try:
+            data = self._deals_for_date(conn, scan_date)
+            if not data["items"]:
+                return None
+            return data
         finally:
             conn.close()

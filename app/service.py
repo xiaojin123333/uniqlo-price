@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .config import Settings
 from .db import Database
+from .github_sync import GitHubDataSync
 from .uniqlo import (
     ProductNotFound,
     UniqloClient,
@@ -190,6 +191,16 @@ class PriceService:
         self.next_deals_at: Optional[int] = None
         self._refresh_lock = asyncio.Lock()
         self._deals_lock = asyncio.Lock()
+        self._github_sync_lock = asyncio.Lock()
+        self.github_sync = GitHubDataSync(settings, db)
+        self.github_sync_status: Dict[str, Any] = {
+            "enabled": self.github_sync.enabled,
+            "last_attempt_at": None,
+            "last_success_at": None,
+            "last_commit": None,
+            "last_branch": self.github_sync.branch if self.github_sync.enabled else None,
+            "last_error": None,
+        }
 
     async def search(self, query: str, page: int = 1) -> Dict[str, Any]:
         query = " ".join((query or "").split())
@@ -420,8 +431,52 @@ class PriceService:
             "deals_schedule": f"{self.settings.deals_hour:02d}:{self.settings.deals_minute:02d}",
             "next_deals_at": self.next_deals_at,
             "deals": deals_summary,
+            "github_sync": dict(self.github_sync_status),
             "now": int(time.time()),
         }
+
+    async def sync_deals_to_github(self) -> Optional[Dict[str, Any]]:
+        """把公开折扣快照同步到 GitHub data 分支；失败只记录状态，不影响网站和本地扫描。"""
+        if not self.github_sync.enabled:
+            return None
+        async with self._github_sync_lock:
+            self.github_sync_status["last_attempt_at"] = int(time.time())
+            try:
+                result = await asyncio.to_thread(self.github_sync.sync)
+                self.github_sync_status["last_success_at"] = int(time.time())
+                self.github_sync_status["last_commit"] = result.get("commit")
+                self.github_sync_status["last_branch"] = result.get("branch") or self.github_sync.branch
+                self.github_sync_status["last_error"] = None
+                if result.get("synced"):
+                    logger.info(
+                        "公开折扣快照已同步 GitHub %s 分支（%s）：最新日期 %s，共 %s 天快照",
+                        result.get("branch"),
+                        result.get("commit"),
+                        result.get("latest_date"),
+                        result.get("snapshot_count"),
+                    )
+                else:
+                    logger.info("GitHub %s 分支已是最新，无需推送", result.get("branch"))
+                return result
+            except Exception as exc:
+                message = str(exc)[:500]
+                self.github_sync_status["last_error"] = message
+                logger.warning("同步公开折扣快照到 GitHub 失败：%s", message)
+                return {"enabled": True, "synced": False, "error": message}
+
+    async def sync_github_on_startup(self) -> None:
+        """服务启动后补做一次同步，用于初始接入或上次推送失败后的恢复。"""
+        if not self.github_sync.enabled:
+            return
+        await asyncio.sleep(5)
+        try:
+            if not self.db.get_deal_dates():
+                return
+            await self.sync_deals_to_github()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("启动时同步公开折扣快照失败：%s", exc)
 
     async def scan_deals(self, trigger: str = "auto") -> Dict[str, Any]:
         """每天扫描官网当前限时特优 / 超值精选商品，按折扣力度分三档保存。"""
@@ -488,6 +543,7 @@ class PriceService:
                     needed_count,
                     cautious_count,
                 )
+                github_result = await self.sync_deals_to_github()
                 return {
                     "run_id": run_id,
                     "trigger": trigger,
@@ -502,6 +558,7 @@ class PriceService:
                     },
                     "started_at": started_at,
                     "finished_at": finished_at,
+                    "github_sync": github_result,
                 }
             except asyncio.CancelledError:
                 self.db.finish_deal_run(run_id, int(time.time()), 0, 0, 0, 0, 0, error="cancelled")
