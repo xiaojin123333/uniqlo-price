@@ -296,8 +296,14 @@ install_system_packages() {
 }
 
 PYTHON_BIN="$(find_python || true)"
-if [[ -n "$PYTHON_BIN" ]] && python_venv_ready "$PYTHON_BIN"; then
-  log "检测到 Python 与 venv/pip 已就绪，跳过系统依赖安装"
+EXISTING_VENV_READY=0
+if [[ -x "${INSTALL_DIR}/venv/bin/python" ]] && \
+   "${INSTALL_DIR}/venv/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1 && \
+   "${INSTALL_DIR}/venv/bin/python" -m pip --version >/dev/null 2>&1; then
+  EXISTING_VENV_READY=1
+fi
+if [[ "$EXISTING_VENV_READY" -eq 1 ]] || { [[ -n "$PYTHON_BIN" ]] && python_venv_ready "$PYTHON_BIN"; }; then
+  log "检测到 Python 环境已就绪，跳过系统依赖安装"
 else
   if install_system_packages; then
     PYTHON_BIN="$(find_python || true)"

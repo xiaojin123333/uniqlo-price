@@ -406,6 +406,9 @@ class PriceService:
 async def scheduler_loop(service: PriceService) -> None:
     """进程内定时器：刷新间隔由 UQ_REFRESH_INTERVAL 控制，默认 6 小时。"""
     logger.info("自动刷新任务已启动，每 %s 秒检查一次", service.settings.refresh_interval)
+    # 没有历史刷新记录时，首次运行时间必须是固定值；否则每次循环都会重新计算
+    # now + 8，delay 永远大于 0，自动刷新就永远不会真正触发。
+    first_run_at = int(time.time()) + 8
     while True:
         try:
             now = int(time.time())
@@ -414,7 +417,7 @@ async def scheduler_loop(service: PriceService) -> None:
                 next_at = int(last["finished_at"]) + service.settings.refresh_interval
             else:
                 # 首次启动后稍等几秒再跑第一次，不阻塞服务启动。
-                next_at = now + 8
+                next_at = first_run_at
             service.next_refresh_at = next_at
             delay = next_at - now
             if delay > 0:
