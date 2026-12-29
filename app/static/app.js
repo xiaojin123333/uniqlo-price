@@ -365,7 +365,21 @@
     if (head === "watchlist") return { name: "watchlist" };
     if (head === "deals") {
       const tier = parts[1] || "good";
-      return { name: "deals", tier: DEAL_TIER_ORDER.indexOf(tier) !== -1 ? tier : "good" };
+      let gender = "all";
+      let category = "all";
+      try {
+        if (parts[2]) gender = decodeURIComponent(parts[2]);
+        if (parts[3]) category = decodeURIComponent(parts[3]);
+      } catch (err) {
+        gender = "all";
+        category = "all";
+      }
+      return {
+        name: "deals",
+        tier: DEAL_TIER_ORDER.indexOf(tier) !== -1 ? tier : "good",
+        gender: gender || "all",
+        category: category || "all",
+      };
     }
     if (head === "search") {
       let query = "";
@@ -823,10 +837,10 @@
       "</section>";
   }
 
-  async function renderDealsPage(tier, token) {
+  async function renderDealsPage(tier, gender, category, token) {
     STATE.dealFilterTier = DEAL_TIER_ORDER.indexOf(tier) !== -1 ? tier : "good";
-    STATE.dealGender = "all";
-    STATE.dealCategory = "all";
+    STATE.dealGender = gender || "all";
+    STATE.dealCategory = category || "all";
     STATE.dealVisibleCount = 24;
     mainEl.innerHTML =
       '<div class="view deals-view">' +
@@ -953,6 +967,7 @@
       explain.innerHTML = '<span class="tier-explain-label">' + esc(info.title) + "</span><span>" + esc(info.desc) + "</span>";
     }
     renderDealFacets(tierItems);
+    syncDealsHash();
     const gender = STATE.dealGender;
     const category = STATE.dealCategory;
     const filtered = tierItems.filter(function (item) {
@@ -993,17 +1008,31 @@
     STATE.dealGender = "all";
     STATE.dealCategory = "all";
     STATE.dealVisibleCount = 24;
-    try {
-      history.replaceState(null, "", "#/deals/" + tier);
-    } catch (err) {
-      /* 忽略旧浏览器限制 */
-    }
+    syncDealsHash();
     document.querySelectorAll('[data-action="filter-deals"]').forEach(function (button) {
       const active = button.dataset.tier === tier;
       button.classList.toggle("is-active", active);
       button.setAttribute("aria-selected", active ? "true" : "false");
     });
     renderDealsGrid();
+  }
+
+  function syncDealsHash() {
+    if (STATE.routeName !== "deals") return;
+    const hash =
+      "#/deals/" +
+      encodeURIComponent(STATE.dealFilterTier) +
+      "/" +
+      encodeURIComponent(STATE.dealGender || "all") +
+      "/" +
+      encodeURIComponent(STATE.dealCategory || "all");
+    if (location.hash !== hash) {
+      try {
+        history.replaceState(null, "", hash);
+      } catch (err) {
+        /* 忽略旧浏览器限制 */
+      }
+    }
   }
 
   async function refreshDeals(button) {
@@ -1903,7 +1932,7 @@
       renderWatchlistPage(token);
     } else if (route.name === "deals") {
       setActiveNav("deals");
-      renderDealsPage(route.tier, token);
+      renderDealsPage(route.tier, route.gender, route.category, token);
       apiFetch("/api/status").then(function (data) {
         if (token === STATE.routeToken) {
           STATE.status = data;
