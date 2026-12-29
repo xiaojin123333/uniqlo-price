@@ -163,31 +163,153 @@ PORT=$((10#$PORT))
 REFRESH_INTERVAL=$((10#$REFRESH_INTERVAL))
 (( REFRESH_INTERVAL >= 300 )) || die "自动刷新间隔最低为 300 秒（5 分钟），请检查 $ENV_FILE"
 
-# ---------- 安装系统依赖 ----------
-if command -v apt-get >/dev/null 2>&1; then
-  log "安装系统依赖（apt）…"
-  apt-get update -qq || die "apt-get update 失败，请检查 VPS 软件源和网络"
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-venv python3-pip ca-certificates >/dev/null || die "apt 安装 Python 依赖失败"
-elif command -v dnf >/dev/null 2>&1; then
-  log "安装系统依赖（dnf）…"
-  dnf install -y -q python3 python3-pip ca-certificates >/dev/null || die "dnf 安装 Python 依赖失败"
-elif command -v yum >/dev/null 2>&1; then
-  log "安装系统依赖（yum）…"
-  yum install -y -q python3 python3-pip ca-certificates >/dev/null || die "yum 安装 Python 依赖失败"
-else
-  die "未识别的系统包管理器（需要 apt-get / dnf / yum）。请手动安装 Python 3.9+ 后自行部署。"
-fi
+# ---------- 查找 Python（优先使用 VPS 已有环境，不强制更新 apt） ----------
+find_python() {
+  local candidate
+  for candidate in python3 python3.12 python3.11 python3.10 python3.9 python3.13; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; then
+      command -v "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
 
-PYTHON_BIN=""
-for candidate in python3 python3.12 python3.11 python3.10 python3.9 python3.13; do
-  if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; then
-    PYTHON_BIN="$(command -v "$candidate")"
-    break
+python_venv_ready() {
+  "$1" -c 'import venv' >/dev/null 2>&1 && "$1" -m ensurepip --version >/dev/null 2>&1
+}
+
+# 某些 VPS 自带的 apt 源（例如 mirrors.cernet.edu.cn）会 403/失效。
+# 这里只使用临时 sources.list 安装依赖，不改写系统现有的 /etc/apt 源配置。
+install_apt_via_mirrors() {
+  local packages=("$@")
+  local distro="" codename="" id_like=""
+  if [[ -r /etc/os-release ]]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    distro="${ID:-}"
+    codename="${VERSION_CODENAME:-}"
+    id_like="${ID_LIKE:-}"
   fi
-done
-if [[ -z "$PYTHON_BIN" ]]; then
-  current_py="$(python3 --version 2>&1 || true)"
-  die "需要 Python 3.9 或更高版本（当前 python3：${current_py:-未安装}）。请升级系统 Python 后重试。"
+  local tmp_dir
+  tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/uqprice-apt.XXXXXX")"
+  mkdir -p "${tmp_dir}/empty"
+  local entries=()
+  if [[ "$distro" == "ubuntu" || "$id_like" == *ubuntu* ]] && [[ -n "$codename" ]]; then
+    entries=(
+      "https://mirrors.aliyun.com/ubuntu|https://mirrors.aliyun.com/ubuntu"
+      "https://mirrors.tuna.tsinghua.edu.cn/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu"
+      "https://mirrors.ustc.edu.cn/ubuntu|https://mirrors.ustc.edu.cn/ubuntu"
+      "https://archive.ubuntu.com/ubuntu|https://security.ubuntu.com/ubuntu"
+    )
+    local entry base sec
+    for entry in "${entries[@]}"; do
+      base="${entry%%|*}"
+      sec="${entry#*|}"
+      cat > "${tmp_dir}/sources.list" <<EOF
+deb ${base} ${codename} main
+deb ${base} ${codename}-updates main
+deb ${base} ${codename}-backports main
+deb ${sec} ${codename}-security main
+EOF
+      log "当前 apt 源不可用，临时改用备用镜像（${base}）安装依赖…"
+      local apt_opts=(
+        -o "Dir::Etc::sourcelist=${tmp_dir}/sources.list"
+        -o "Dir::Etc::sourceparts=${tmp_dir}/empty"
+        -o "APT::Get::List-Cleanup=0"
+        -o "Acquire::http::Timeout=15"
+        -o "Acquire::https::Timeout=15"
+        -o "Acquire::Retries=1"
+      )
+      if apt-get "${apt_opts[@]}" update -qq >/dev/null 2>&1 && \
+         DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install -y -qq "${packages[@]}" >/dev/null 2>&1; then
+        rm -rf "$tmp_dir"
+        return 0
+      fi
+    done
+  elif [[ "$distro" == "debian" || "$id_like" == *debian* ]] && [[ -n "$codename" ]]; then
+    entries=(
+      "https://mirrors.aliyun.com/debian|https://mirrors.aliyun.com/debian-security"
+      "https://mirrors.tuna.tsinghua.edu.cn/debian|https://mirrors.tuna.tsinghua.edu.cn/debian-security"
+      "https://mirrors.ustc.edu.cn/debian|https://mirrors.ustc.edu.cn/debian-security"
+      "https://deb.debian.org/debian|https://deb.debian.org/debian-security"
+    )
+    local entry base sec
+    for entry in "${entries[@]}"; do
+      base="${entry%%|*}"
+      sec="${entry#*|}"
+      cat > "${tmp_dir}/sources.list" <<EOF
+deb ${base} ${codename} main
+deb ${base} ${codename}-updates main
+deb ${sec} ${codename}-security main
+EOF
+      log "当前 apt 源不可用，临时改用备用镜像（${base}）安装依赖…"
+      local apt_opts=(
+        -o "Dir::Etc::sourcelist=${tmp_dir}/sources.list"
+        -o "Dir::Etc::sourceparts=${tmp_dir}/empty"
+        -o "APT::Get::List-Cleanup=0"
+        -o "Acquire::http::Timeout=15"
+        -o "Acquire::https::Timeout=15"
+        -o "Acquire::Retries=1"
+      )
+      if apt-get "${apt_opts[@]}" update -qq >/dev/null 2>&1 && \
+         DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install -y -qq "${packages[@]}" >/dev/null 2>&1; then
+        rm -rf "$tmp_dir"
+        return 0
+      fi
+    done
+  fi
+  rm -rf "$tmp_dir"
+  return 1
+}
+
+install_system_packages() {
+  if command -v apt-get >/dev/null 2>&1; then
+    local packages=(python3 python3-venv python3-pip ca-certificates)
+    local apt_log
+    apt_log="$(mktemp "${TMPDIR:-/tmp}/uqprice-apt-log.XXXXXX")"
+    log "安装系统依赖（apt）…"
+    if apt-get -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=1 update -qq >"$apt_log" 2>&1; then
+      if DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${packages[@]}" >"$apt_log" 2>&1; then
+        rm -f "$apt_log"
+        return 0
+      fi
+    else
+      warn "VPS 当前的 apt 软件源更新失败（可能是镜像源失效），先尝试已有缓存…"
+      if DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${packages[@]}" >"$apt_log" 2>&1; then
+        rm -f "$apt_log"
+        return 0
+      fi
+    fi
+    rm -f "$apt_log"
+    install_apt_via_mirrors "${packages[@]}" && return 0
+    return 1
+  elif command -v dnf >/dev/null 2>&1; then
+    log "安装系统依赖（dnf）…"
+    dnf install -y -q python3 python3-pip ca-certificates >/dev/null || return 1
+  elif command -v yum >/dev/null 2>&1; then
+    log "安装系统依赖（yum）…"
+    yum install -y -q python3 python3-pip ca-certificates >/dev/null || return 1
+  else
+    return 1
+  fi
+}
+
+PYTHON_BIN="$(find_python || true)"
+if [[ -n "$PYTHON_BIN" ]] && python_venv_ready "$PYTHON_BIN"; then
+  log "检测到 Python 与 venv/pip 已就绪，跳过系统依赖安装"
+else
+  if install_system_packages; then
+    PYTHON_BIN="$(find_python || true)"
+    if [[ -z "$PYTHON_BIN" ]]; then
+      die "系统依赖安装完成，但仍未找到 Python 3.9+。请检查 VPS 的 Python 安装。"
+    fi
+  else
+    warn "系统依赖安装未成功（可能是 VPS 的 apt 源失效且备用镜像不可达），将尝试直接使用现有 Python 继续…"
+    if [[ -z "$PYTHON_BIN" ]]; then
+      die "需要 Python 3.9+，但 VPS 软件源无法安装。请先修复 /etc/apt/sources.list 或其中的镜像地址（例如把失效的 mirrors.cernet.edu.cn 换回官方源/阿里云源）后重试。"
+    fi
+  fi
 fi
 PY_VERSION="$("$PYTHON_BIN" -c 'import sys; print(".".join(map(str, sys.version_info[:3])))')"
 log "使用 Python ${PY_VERSION}：${PYTHON_BIN}"
@@ -243,13 +365,54 @@ chmod -R a+rX "${INSTALL_DIR}/app" 2>/dev/null || true
 
 # ---------- Python 虚拟环境与依赖 ----------
 VENV="$INSTALL_DIR/venv"
-if [[ ! -x "$VENV/bin/python" ]] || ! "$VENV/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; then
+venv_usable() {
+  [[ -x "${VENV}/bin/python" ]] || return 1
+  "${VENV}/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1 || return 1
+  "${VENV}/bin/python" -m pip --version >/dev/null 2>&1 || return 1
+  return 0
+}
+
+download_helper() {
+  local url="$1"
+  local output="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --connect-timeout 15 --retry 2 --retry-delay 2 -o "$output" "$url"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -T 20 -t 2 -O "$output" "$url"
+  else
+    return 1
+  fi
+}
+
+if ! venv_usable; then
   log "创建 Python 虚拟环境…"
   rm -rf "$VENV"
-  "$PYTHON_BIN" -m venv "$VENV" || die "创建虚拟环境失败，请确认 python3-venv 已安装"
-fi
-if [[ ! -x "$VENV/bin/pip" ]]; then
-  "$VENV/bin/python" -m ensurepip --upgrade >/dev/null 2>&1 || die "虚拟环境中缺少 pip，无法安装依赖"
+  if ! "$PYTHON_BIN" -m venv "$VENV" >/dev/null 2>&1; then
+    rm -rf "$VENV"
+    warn "标准 venv 创建失败，尝试备用方式初始化 pip…"
+    if "$PYTHON_BIN" -m venv --without-pip "$VENV" >/dev/null 2>&1 && [[ -x "${VENV}/bin/python" ]]; then
+      if ! "${VENV}/bin/python" -m ensurepip --upgrade >/dev/null 2>&1; then
+        getpip_file="$(mktemp "${TMPDIR:-/tmp}/uqprice-get-pip.XXXXXX.py")"
+        if download_helper "https://bootstrap.pypa.io/get-pip.py" "$getpip_file"; then
+          "${VENV}/bin/python" "$getpip_file" --quiet --disable-pip-version-check >/dev/null 2>&1 || true
+        fi
+        rm -f "$getpip_file"
+      fi
+    fi
+  fi
+  if ! venv_usable; then
+    rm -rf "$VENV"
+    warn "尝试下载 virtualenv 备用工具创建虚拟环境…"
+    virtualenv_file="$(mktemp "${TMPDIR:-/tmp}/uqprice-virtualenv.XXXXXX.pyz")"
+    if download_helper "https://bootstrap.pypa.io/virtualenv.pyz" "$virtualenv_file" || \
+       download_helper "https://github.com/pypa/virtualenv/releases/latest/download/virtualenv.pyz" "$virtualenv_file"; then
+      "$PYTHON_BIN" "$virtualenv_file" --no-download "$VENV" >/dev/null 2>&1 || true
+    fi
+    rm -f "$virtualenv_file"
+  fi
+  if ! venv_usable; then
+    die "创建虚拟环境失败。请修复 VPS 的 apt 软件源（例如把失效的 mirrors.cernet.edu.cn 换回官方源/阿里云源），或手动安装 python3-venv 后重新运行本脚本。"
+  fi
 fi
 
 install_python_deps() {
