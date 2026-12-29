@@ -81,6 +81,7 @@ def test_full_api_flow_with_mock_upstream(tmp_path):
         assert detail["product"]["price"] == 249
         assert detail["product"]["discount"] == 0.62
         assert detail["product"]["following"] is False
+        assert detail["product"]["product_url"] == "https://www.uniqlo.cn/product-detail.html?productCode=u0000000074907"
         assert len(detail["colors"]) == 3
         assert detail["stock_summary"]["available_skus"] == 20
         assert len(detail["history"]) == 1
@@ -112,6 +113,7 @@ def test_full_api_flow_with_mock_upstream(tmp_path):
         item = watch["items"][0]
         assert item["code"] == "487517"
         assert item["price"] == 249
+        assert item["product_url"] == "https://www.uniqlo.cn/product-detail.html?productCode=u0000000074907"
         assert item["stock"]["label"] == "部分有货"
         assert item["stock"]["available_skus"] == 20
         assert item["stats"]["trend"] == "new"

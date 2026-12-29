@@ -120,6 +120,7 @@ def test_deals_api_scan_tiers_dedupe_and_idempotency(tmp_path):
         assert good["status_label"] == "限时特优"
         assert good["followed"] is False
         assert good["image_url"].startswith("https://www.uniqlo.cn/hmall/test/")
+        assert good["product_url"] == "https://www.uniqlo.cn/product-detail.html?productCode=u0000000000001"
 
         status = client.get("/api/status").json()
         assert status["deals"] == {

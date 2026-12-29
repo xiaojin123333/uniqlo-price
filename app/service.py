@@ -19,6 +19,7 @@ from .uniqlo import (
     UpstreamError,
     normalize_image_url,
     normalize_search_item,
+    product_url,
     sniff_image_type,
 )
 
@@ -218,6 +219,8 @@ class PriceService:
 
         row = self.db.get_product(product_id) or {}
         product = dict(payload["product"])
+        # 兼容旧数据：官网详情页需要内部 productCode，统一按 product_id 生成正确链接。
+        product["product_url"] = product_url(product_id)
         product["following"] = bool(row.get("following"))
         product["followed_at"] = row.get("followed_at")
         product["first_seen_at"] = row.get("first_seen_at")
@@ -302,7 +305,7 @@ class PriceService:
             "promo_end": row.get("promo_end"),
             "is_new": bool(row.get("is_new")),
             "image_url": row.get("image_url") or "",
-            "product_url": row.get("product_url") or "",
+            "product_url": product_url(row["product_id"]),
             "following": bool(row.get("following")),
             "followed_at": row.get("followed_at"),
             "first_seen_at": row.get("first_seen_at"),
@@ -463,6 +466,7 @@ class PriceService:
             followed = self.db.list_following_ids()
             for item in items:
                 item["followed"] = item["product_id"] in followed
+                item["product_url"] = product_url(item["product_id"])
             counts["all"] = len(items)
             counts["good"] = sum(1 for item in items if item["tier"] == "good")
             counts["needed"] = sum(1 for item in items if item["tier"] == "needed")

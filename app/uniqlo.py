@@ -180,8 +180,9 @@ def _image_url(main_pic: Any, product_id: str) -> str:
     return f"{WEB_BASE}/hmall/test/{product_id}/main/first/561/1.jpg"
 
 
-def product_url(code: str) -> str:
-    return f"{WEB_BASE}/product-detail.html?productCode={code}"
+def product_url(product_code: str) -> str:
+    """官网详情页参数是内部 productCode（u0000000074907），不是 6 位货号。"""
+    return f"{WEB_BASE}/product-detail.html?productCode={product_code}"
 
 
 def stock_label(stock: int, enabled: bool) -> str:
@@ -243,7 +244,7 @@ def normalize_search_item(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "promo_begin": _to_epoch_seconds(raw.get("timeLimitedBegin")),
         "promo_end": _to_epoch_seconds(raw.get("timeLimitedEnd")),
         "image_url": _image_url(raw.get("mainPic"), product_id),
-        "product_url": product_url(code),
+        "product_url": product_url(product_id),
     }
 
 
@@ -399,7 +400,7 @@ def normalize_product_detail(
         "is_new": is_new,
         "tags": tags,
         "image_url": _image_url("", product_id),
-        "product_url": product_url(code),
+        "product_url": product_url(product_id),
     }
     return {
         "product": product,

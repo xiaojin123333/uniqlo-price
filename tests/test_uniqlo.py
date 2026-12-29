@@ -28,7 +28,7 @@ def test_normalize_search_item_from_official_fixture():
     assert item["status_label"] == "超值精选"
     assert item["is_new"] is False
     assert item["image_url"] == "https://www.uniqlo.cn/hmall/test/u0000000073852/main/first/561/1.jpg"
-    assert item["product_url"] == "https://www.uniqlo.cn/product-detail.html?productCode=486819"
+    assert item["product_url"] == "https://www.uniqlo.cn/product-detail.html?productCode=u0000000073852"
 
 
 def test_normalize_search_item_new_product_and_label_priority():
@@ -90,7 +90,7 @@ def test_normalize_product_detail_merges_price_metadata_and_stock():
     assert product["gender"] == "女装/男女同款"
     assert product["season"] == "2026年秋季"
     assert product["image_url"] == "https://www.uniqlo.cn/hmall/test/u0000000074907/main/first/561/1.jpg"
-    assert product["product_url"].endswith("productCode=487517")
+    assert product["product_url"] == "https://www.uniqlo.cn/product-detail.html?productCode=u0000000074907"
 
     skus = payload["skus"]
     colors = payload["colors"]
