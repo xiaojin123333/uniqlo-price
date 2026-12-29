@@ -1,0 +1,202 @@
+"""FastAPI 入口：REST API + 静态前端 + 进程内定时刷新。"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import secrets
+from contextlib import asynccontextmanager
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import Response
+from fastapi.staticfiles import StaticFiles
+
+from . import __version__
+from .config import Settings, load_settings
+from .db import Database
+from .service import PriceService, scheduler_loop
+from .uniqlo import ProductNotFound, UniqloClient, UpstreamError
+
+logger = logging.getLogger(__name__)
+
+
+def create_app(settings: Optional[Settings] = None, upstream: Optional[UniqloClient] = None) -> FastAPI:
+    settings = settings or load_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        settings.data_dir.mkdir(parents=True, exist_ok=True)
+        db = Database(settings.db_path)
+        db.init_schema()
+        client = upstream or UniqloClient(timeout=settings.request_timeout, proxy=settings.proxy)
+        service = PriceService(settings, db, client)
+        app.state.service = service
+        app.state.db = db
+        app.state.upstream = client
+        scheduler_task: Optional[asyncio.Task] = None
+        if settings.scheduler_enabled:
+            scheduler_task = asyncio.create_task(scheduler_loop(service), name="uqprice-scheduler")
+        logger.info("优衣查价 %s 已启动，数据文件：%s", __version__, settings.db_path)
+        try:
+            yield
+        finally:
+            if scheduler_task is not None:
+                scheduler_task.cancel()
+                try:
+                    await scheduler_task
+                except asyncio.CancelledError:
+                    pass
+            await client.aclose()
+
+    app = FastAPI(
+        title="优衣查价",
+        description="自用优衣库中国官网查价工具",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.add_middleware(GZipMiddleware, minimum_size=800)
+
+    @app.middleware("http")
+    async def access_guard_and_headers(request: Request, call_next):
+        password = settings.access_password
+        if password and request.url.path != "/api/health":
+            authorized = False
+            authorization = request.headers.get("authorization", "")
+            if authorization.lower().startswith("basic "):
+                try:
+                    raw = base64.b64decode(authorization.split(" ", 1)[1].strip()).decode("utf-8")
+                    _, _, supplied = raw.partition(":")
+                    authorized = secrets.compare_digest(supplied, password)
+                except Exception:
+                    authorized = False
+            if not authorized:
+                return Response(
+                    status_code=401,
+                    content="需要访问密码",
+                    media_type="text/plain; charset=utf-8",
+                    headers={"WWW-Authenticate": 'Basic realm="UQ Price", charset="UTF-8"'},
+                )
+
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; "
+            "style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; "
+            "font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        )
+        if request.url.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
+
+    def service_of(request: Request) -> PriceService:
+        return request.app.state.service
+
+    @app.get("/api/health")
+    async def health() -> dict:
+        return {"ok": True, "name": "优衣查价", "version": __version__}
+
+    @app.get("/api/status")
+    async def status(request: Request) -> dict:
+        try:
+            return service_of(request).status()
+        except Exception:
+            logger.exception("读取状态失败")
+            raise HTTPException(status_code=500, detail="读取状态失败，请稍后重试")
+
+    @app.get("/api/search")
+    async def search(
+        request: Request,
+        q: str = Query(default="", max_length=80),
+        page: int = Query(default=1, ge=1, le=50),
+    ) -> dict:
+        service = service_of(request)
+        try:
+            return await service.search(q, page=page)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except ProductNotFound as exc:
+            raise HTTPException(status_code=404, detail=exc.message)
+        except UpstreamError as exc:
+            logger.warning("搜索失败：%s", exc.message)
+            raise HTTPException(status_code=502, detail=exc.message)
+
+    @app.get("/api/watchlist")
+    async def watchlist(request: Request) -> dict:
+        try:
+            return service_of(request).watchlist()
+        except Exception:
+            logger.exception("读取关注清单失败")
+            raise HTTPException(status_code=500, detail="读取关注清单失败，请稍后重试")
+
+    @app.post("/api/watchlist/refresh")
+    async def refresh_watchlist(request: Request) -> dict:
+        try:
+            return await service_of(request).refresh_watchlist(trigger="manual")
+        except Exception:
+            logger.exception("刷新关注清单失败")
+            raise HTTPException(status_code=500, detail="刷新失败，请稍后重试")
+
+    @app.post("/api/watchlist/{product_id}")
+    async def follow_product(request: Request, product_id: str) -> dict:
+        try:
+            return await service_of(request).follow(product_id)
+        except ProductNotFound as exc:
+            raise HTTPException(status_code=404, detail=exc.message)
+        except UpstreamError as exc:
+            raise HTTPException(status_code=502, detail=exc.message)
+
+    @app.delete("/api/watchlist/{product_id}")
+    async def unfollow_product(request: Request, product_id: str) -> dict:
+        try:
+            return service_of(request).unfollow(product_id)
+        except Exception:
+            logger.exception("取消关注失败")
+            raise HTTPException(status_code=500, detail="取消关注失败，请稍后重试")
+
+    @app.get("/api/products/{product_id}")
+    async def product_detail(request: Request, product_id: str) -> dict:
+        try:
+            return await service_of(request).get_product_detail(product_id)
+        except ProductNotFound as exc:
+            raise HTTPException(status_code=404, detail=exc.message)
+        except UpstreamError as exc:
+            raise HTTPException(status_code=502, detail=exc.message)
+        except Exception:
+            logger.exception("读取商品详情失败：%s", product_id)
+            raise HTTPException(status_code=500, detail="读取商品详情失败，请稍后重试")
+
+    @app.get("/api/image")
+    async def product_image(request: Request, url: str = Query(default="", max_length=500)) -> Response:
+        try:
+            data, media_type = await service_of(request).get_image(url)
+        except UpstreamError as exc:
+            raise HTTPException(status_code=404, detail=exc.message)
+        except Exception:
+            logger.exception("读取商品图片失败")
+            raise HTTPException(status_code=502, detail="商品图片暂时无法加载")
+        return Response(
+            content=data,
+            media_type=media_type,
+            headers={"Cache-Control": "public, max-age=604800"},
+        )
+
+    static_dir = settings.static_dir
+    if static_dir.is_dir():
+        app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static")
+    else:
+        logger.warning("静态资源目录不存在：%s", static_dir)
+
+    return app
+
+
+app = create_app()

@@ -1,0 +1,9 @@
+# 统一使用 LF，避免在 Windows 上检出后 shell 脚本出现 CRLF 导致 VPS 执行异常
+* text=auto eol=lf
+*.sh text eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary

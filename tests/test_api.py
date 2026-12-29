@@ -1,0 +1,218 @@
+from __future__ import annotations
+
+import copy
+
+from fastapi.testclient import TestClient
+
+from app.config import BASE_DIR, Settings
+from app.main import create_app
+from app.uniqlo import ProductNotFound, UpstreamError
+from tests.helpers import detail_payload, search_fixture
+
+VALID_IMAGE = "https://www.uniqlo.cn/hmall/test/u0000000073852/main/first/561/1.jpg"
+
+
+class FakeUpstream:
+    def __init__(self):
+        self.payload = detail_payload()
+        self.raw_item = search_fixture()["resp"][1][0]
+        self.calls = {"search": 0, "product": 0, "image": 0}
+        self.fail_product = False
+        self.closed = False
+
+    async def search(self, query, page=1, page_size=20):
+        self.calls["search"] += 1
+        return [self.raw_item], 1
+
+    async def fetch_product(self, product_id):
+        self.calls["product"] += 1
+        if self.fail_product:
+            raise UpstreamError("优衣库官网暂时无法访问（模拟断网），请稍后重试")
+        if product_id != self.payload["product"]["product_id"]:
+            raise ProductNotFound("没有找到这件商品，可能已下架或货号有误")
+        return copy.deepcopy(self.payload)
+
+    async def fetch_image(self, url):
+        self.calls["image"] += 1
+        return b"\xff\xd8\xff\xe0" + b"0123456789" * 12, "image/jpeg"
+
+    async def aclose(self):
+        self.closed = True
+
+
+def make_settings(tmp_path, **overrides):
+    base = dict(
+        base_dir=BASE_DIR,
+        data_dir=tmp_path / "data",
+        scheduler_enabled=False,
+    )
+    base.update(overrides)
+    return Settings(**base)
+
+
+def test_full_api_flow_with_mock_upstream(tmp_path):
+    fake = FakeUpstream()
+    app = create_app(make_settings(tmp_path), upstream=fake)
+
+    with TestClient(app) as client:
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert health.json()["ok"] is True
+
+        # 搜索：六位货号精确匹配并标记关注状态
+        res = client.get("/api/search", params={"q": "486819"})
+        assert res.status_code == 200
+        data = res.json()
+        assert data["exact"] is True
+        assert data["total"] == 1
+        assert data["items"][0]["code"] == "486819"
+        assert data["items"][0]["followed"] is False
+        assert fake.calls["search"] == 1
+
+        assert client.get("/api/search", params={"q": "   "}).status_code == 400
+        assert client.get("/api/search", params={"q": "x" * 61}).status_code == 400
+
+        # 首次详情：真实合并价格 / 尺码 / 库存，并写入第一条价位记录
+        res = client.get("/api/products/u0000000074907")
+        assert res.status_code == 200
+        detail = res.json()
+        assert detail["stale"] is False
+        assert detail["product"]["code"] == "487517"
+        assert detail["product"]["price"] == 249
+        assert detail["product"]["discount"] == 0.62
+        assert detail["product"]["following"] is False
+        assert len(detail["colors"]) == 3
+        assert detail["stock_summary"]["available_skus"] == 20
+        assert len(detail["history"]) == 1
+        assert detail["stats"]["lowest_price"] == 249
+        assert detail["stats"]["trend"] == "new"
+        assert detail["stats"]["snapshot_count"] == 1
+        assert fake.calls["product"] == 1
+
+        # 不存在的商品返回 404
+        missing = client.get("/api/products/u0000000000000")
+        assert missing.status_code == 404
+        assert "没有找到" in missing.json()["detail"]
+
+        # 关注：服务端重新抓一次最新详情，然后加入关注清单
+        res = client.post("/api/watchlist/u0000000074907")
+        assert res.status_code == 200
+        assert res.json() == {"following": True, "product_id": "u0000000074907", "following_count": 1}
+        # 1 次首次详情 + 1 次不存在商品查询 + 1 次关注时刷新
+        assert fake.calls["product"] == 3
+
+        # 再次搜索时，同一商品应显示已关注
+        res = client.get("/api/search", params={"q": "486819"})
+        detail2 = client.get("/api/products/u0000000074907").json()
+        assert detail2["product"]["following"] is True
+        res = client.get("/api/watchlist")
+        assert res.status_code == 200
+        watch = res.json()
+        assert watch["count"] == 1
+        item = watch["items"][0]
+        assert item["code"] == "487517"
+        assert item["price"] == 249
+        assert item["stock"]["label"] == "部分有货"
+        assert item["stock"]["available_skus"] == 20
+        assert item["stats"]["trend"] == "new"
+
+        status = client.get("/api/status").json()
+        assert status["watchlist_count"] == 1
+        assert status["in_stock_count"] == 1
+        assert status["snapshot_count"] == 1
+        assert status["last_refresh"] is None
+
+        # 手动刷新全部关注
+        res = client.post("/api/watchlist/refresh")
+        assert res.status_code == 200
+        result = res.json()
+        assert result["total"] == 1
+        assert result["succeeded"] == 1
+        assert result["failed"] == 0
+        assert result["errors"] == []
+        status = client.get("/api/status").json()
+        assert status["last_refresh"]["trigger"] == "manual"
+        assert status["last_refresh"]["succeeded"] == 1
+        assert status["snapshot_count"] == 1  # 价格没变，不重复写记录
+        assert status["next_refresh_at"] is not None
+
+        # 官网断网：详情返回上次成功保存的缓存并标记 stale
+        fake.fail_product = True
+        res = client.get("/api/products/u0000000074907")
+        assert res.status_code == 200
+        stale = res.json()
+        assert stale["stale"] is True
+        assert "模拟断网" in stale["warning"]
+        assert stale["product"]["price"] == 249
+        assert len(stale["colors"]) == 3
+        assert len(stale["history"]) == 1
+
+        # 从没成功抓过的商品断网时返回 502
+        res = client.get("/api/products/u0000000099999")
+        assert res.status_code == 502
+        fake.fail_product = False
+
+        # 商品图代理：首次抓取后缓存，第二次不再请求上游
+        img = client.get("/api/image", params={"url": VALID_IMAGE})
+        assert img.status_code == 200
+        assert img.headers["content-type"] == "image/jpeg"
+        assert img.headers["cache-control"].startswith("public, max-age=")
+        assert img.content[:3] == b"\xff\xd8\xff"
+        assert fake.calls["image"] == 1
+        img2 = client.get("/api/image", params={"url": VALID_IMAGE + "?foo=bar"})
+        assert img2.status_code == 200
+        assert fake.calls["image"] == 1
+
+        # 图片代理不允许任意 URL（防 SSRF）
+        for bad in [
+            "http://www.uniqlo.cn/hmall/test/a/1.jpg",
+            "https://evil.example/hmall/test/a/1.jpg",
+            "https://www.uniqlo.cn/data/secret.json",
+            "",
+        ]:
+            bad_res = client.get("/api/image", params={"url": bad})
+            assert bad_res.status_code == 404
+
+        # 取消关注：历史价位记录保留
+        res = client.delete("/api/watchlist/u0000000074907")
+        assert res.status_code == 200
+        assert res.json()["following"] is False
+        assert res.json()["following_count"] == 0
+        assert client.get("/api/watchlist").json()["items"] == []
+        assert client.get("/api/status").json()["snapshot_count"] == 1
+        detail3 = client.get("/api/products/u0000000074907").json()
+        assert detail3["product"]["following"] is False
+        assert len(detail3["history"]) == 1
+
+    assert fake.closed is True
+
+
+def test_access_password_protects_everything_but_health(tmp_path):
+    fake = FakeUpstream()
+    app = create_app(make_settings(tmp_path, access_password="s3cret-pass"), upstream=fake)
+    with TestClient(app) as client:
+        assert client.get("/api/health").status_code == 200
+        res = client.get("/api/status")
+        assert res.status_code == 401
+        assert res.headers["www-authenticate"].startswith("Basic ")
+        assert client.get("/").status_code == 401
+        assert client.get("/api/status", auth=("admin", "wrong")).status_code == 401
+        ok = client.get("/api/status", auth=("anything", "s3cret-pass"))
+        assert ok.status_code == 200
+        assert ok.json()["watchlist_count"] == 0
+        assert client.get("/", auth=("u", "s3cret-pass")).status_code == 200
+
+
+def test_security_headers_and_cache_headers(tmp_path):
+    fake = FakeUpstream()
+    app = create_app(make_settings(tmp_path), upstream=fake)
+    with TestClient(app) as client:
+        res = client.get("/api/status")
+        assert res.headers["x-content-type-options"] == "nosniff"
+        assert res.headers["x-frame-options"] == "DENY"
+        assert "default-src 'self'" in res.headers["content-security-policy"]
+        assert "img-src 'self' data:" in res.headers["content-security-policy"]
+        assert res.headers["cache-control"] == "no-store"
+        index = client.get("/")
+        assert index.status_code == 200
+        assert "优衣查价" in index.text

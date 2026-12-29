@@ -1,0 +1,251 @@
+{
+ "msgCode": null,
+ "msg": null,
+ "resp": [
+  {
+   "summary": {
+    "presaleServiceSwitch": "Y",
+    "caseFlag": "Y",
+    "originPrice": 399,
+    "designScore": "1.4489796",
+    "score": "4.7959185",
+    "inactive": "N",
+    "minSize": "XS",
+    "darkLineFlag": "N",
+    "productLabel": [],
+    "evaluationCount": "98",
+    "minPrice": 249,
+    "name": "立领茄克/摇粒绒内里",
+    "maxPrice": 249,
+    "clearLineFlag": "N",
+    "maxSize": "3XL",
+    "enabledFlag": "Y",
+    "currSystemTime": 1798528339723,
+    "identity": [
+     "time_doptimal"
+    ],
+    "makePantsLengthFlag": "N",
+    "caseServiceSwitch": "Y",
+    "isShoesOrSocks": "N",
+    "tailorServiceSwitch": "Y",
+    "fabricScore": "1.3775511",
+    "approval": "LIST",
+    "label": "time_doptimal",
+    "customMadeFlag": "N",
+    "timeLimitedBegin": 1798156800000,
+    "productCode": "u0000000074907",
+    "timeLimitedEnd": 1799337599000,
+    "sizeScore": "0.1122449",
+    "workmanshipScore": "1.4183674",
+    "levels": [
+     85,
+     10,
+     1,
+     0,
+     2
+    ]
+   },
+   "stockLevele": [
+    {
+     "objectVersionNumber": 189,
+     "lowStock_moreThan": 1,
+     "stockLevelId": "levelId-12587",
+     "highStock_moreThan": 6
+    }
+   ],
+   "rows": [
+    {
+     "productId": "u0000000074907000",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751731002000",
+     "skuId": 644513
+    },
+    {
+     "productId": "u0000000074907001",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751731003000",
+     "skuId": 644514
+    },
+    {
+     "productId": "u0000000074907002",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751731004000",
+     "skuId": 644515
+    },
+    {
+     "productId": "u0000000074907003",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751731005000",
+     "skuId": 644516
+    },
+    {
+     "productId": "u0000000074907004",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751731006000",
+     "skuId": 644517
+    },
+    {
+     "productId": "u0000000074907005",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751731007000",
+     "skuId": 644518
+    },
+    {
+     "productId": "u0000000074907006",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751731008000",
+     "skuId": 644519
+    },
+    {
+     "productId": "u0000000074907007",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751755002000",
+     "skuId": 644520
+    },
+    {
+     "productId": "u0000000074907008",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751755003000",
+     "skuId": 644521
+    },
+    {
+     "productId": "u0000000074907009",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751755004000",
+     "skuId": 644522
+    },
+    {
+     "productId": "u0000000074907010",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751755005000",
+     "skuId": 644523
+    },
+    {
+     "productId": "u0000000074907011",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751755006000",
+     "skuId": 644524
+    },
+    {
+     "productId": "u0000000074907012",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751755007000",
+     "skuId": 644525
+    },
+    {
+     "productId": "u0000000074907013",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751755008000",
+     "skuId": 644526
+    },
+    {
+     "productId": "u0000000074907014",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751769002000",
+     "skuId": 644527
+    },
+    {
+     "productId": "u0000000074907015",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751769003000",
+     "skuId": 644528
+    },
+    {
+     "productId": "u0000000074907016",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751769004000",
+     "skuId": 644529
+    },
+    {
+     "productId": "u0000000074907017",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751769005000",
+     "skuId": 644530
+    },
+    {
+     "productId": "u0000000074907018",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751769006000",
+     "skuId": 644531
+    },
+    {
+     "productId": "u0000000074907019",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751769007000",
+     "skuId": 644532
+    },
+    {
+     "productId": "u0000000074907020",
+     "priceType": "RestrictPriceGroup",
+     "enabledFlag": "Y",
+     "backInStockSwitch": "Y",
+     "price": 249,
+     "omsSkuCode": "48751769008000",
+     "skuId": 644533
+    }
+   ]
+  }
+ ],
+ "success": true,
+ "total": 1
+}
