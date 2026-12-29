@@ -399,6 +399,19 @@
     else location.hash = target;
   }
 
+  function goBack() {
+    const before = location.hash;
+    if (window.history.length > 1) {
+      window.history.back();
+      window.setTimeout(function () {
+        // 如果是直接打开详情页/搜索页且没有站内上一页，浏览器回退无效时兜底回首页。
+        if (location.hash === before) location.hash = "#/";
+      }, 400);
+    } else {
+      location.hash = "#/";
+    }
+  }
+
   /* ---------- Shared HTML pieces ---------- */
   function statCardHtml(label, value, sub, iconName, tone) {
     return (
@@ -1100,7 +1113,7 @@
     mainEl.innerHTML =
       '<div class="view search-view">' +
         '<div class="page-head">' +
-          '<a class="back-link" href="#/">' + icon("back") + "返回首页</a>" +
+          '<a class="back-link" href="#/" data-action="go-back">' + icon("back") + "返回上一页</a>" +
           '<p class="eyebrow">PRICE CHECK</p>' +
           '<h1 class="page-title">“<span class="query-highlight">' + esc(q) + '</span>” 的查价结果</h1>' +
           '<p class="page-lede" id="searchLede">正在向优衣库官网查询当前价格和促销信息…</p>' +
@@ -1451,7 +1464,7 @@
       '<div class="view detail-view">' +
         '<div class="detail-topbar"><a class="back-link" href="#/">' + icon("back") + "返回首页</a></div>" +
         '<div class="detail-hero">' +
-          '<div class="skeleton" style="width:100%;aspect-ratio:4/4.72;border-radius:24px"></div>' +
+          '<div class="skeleton" style="width:100%;aspect-ratio:4/4.45;border-radius:24px"></div>' +
           '<div class="detail-info">' +
             '<div class="skeleton sk-line short"></div>' +
             '<div class="skeleton sk-line" style="width:76%;height:34px;margin:12px 0"></div>' +
@@ -1627,7 +1640,7 @@
     mainEl.innerHTML =
       '<div class="view detail-view">' +
         '<div class="detail-topbar">' +
-          '<a class="back-link" href="#/">' + icon("back") + "返回首页</a>" +
+          '<a class="back-link" href="#/" data-action="go-back">' + icon("back") + "返回上一页</a>" +
           '<div class="detail-toolbar">' +
             '<span class="updated-note">查询于 ' + esc(fmtRelative(product.updated_at)) + "</span>" +
             '<button class="btn btn-soft btn-sm" type="button" data-action="refresh-detail" data-product-id="' + esc(product.product_id) + '">' + icon("refresh") + '<span class="refresh-label">刷新当前价</span></button>' +
@@ -1637,9 +1650,9 @@
         '<article class="detail-hero">' +
           '<div class="detail-media">' +
             '<img src="' + esc(imgSrc(product.image_url)) + '" alt="' + esc(product.name) + '" data-fallback="1" decoding="async">' +
-            (badges ? '<span class="badge-stack">' + badges + "</span>" : "") +
           "</div>" +
           '<div class="detail-info">' +
+            (badges ? '<div class="badge-row detail-badges">' + badges + "</div>" : "") +
             '<h1 class="detail-title">' + esc(product.name) + "</h1>" +
             fullName +
             '<div class="detail-price">' +
@@ -1812,7 +1825,10 @@
     const target = event.target.closest ? event.target.closest("[data-action]") : null;
     if (!target || !mainEl.contains(target)) return;
     const action = target.dataset.action;
-    if (action === "quick-search") {
+    if (action === "go-back") {
+      event.preventDefault();
+      goBack();
+    } else if (action === "quick-search") {
       navigateToSearch(target.dataset.query || "");
     } else if (action === "toggle-follow") {
       toggleFollow(target);
