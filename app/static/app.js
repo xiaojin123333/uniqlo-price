@@ -1935,8 +1935,14 @@
     });
     document.querySelectorAll(".main-nav a").forEach(function (link) {
       link.addEventListener("click", function (event) {
-        const targetName = link.dataset.nav === "watchlist" ? "watchlist" : "home";
-        if (STATE.routeName === targetName && targetName === "home" && (location.hash === "" || location.hash === "#/" || location.hash === "#")) {
+        const targetName = link.dataset.nav || "";
+        const onHomeHash = location.hash === "" || location.hash === "#/" || location.hash === "#";
+        if (
+          (targetName === "home" && STATE.routeName === "home" && onHomeHash) ||
+          (targetName === "deals" && STATE.routeName === "deals") ||
+          (targetName === "watchlist" && STATE.routeName === "watchlist")
+        ) {
+          // 已经在该页面时不再跳转（例如在首页点“折扣”不能被误拦），只回到顶部。
           event.preventDefault();
           window.scrollTo({ top: 0, behavior: "smooth" });
         }
