@@ -27,6 +27,7 @@
     }
   ],
   "run_count": 3,
+  "runs_retained_limit": 30,
   "runs": [
     {
       "run_id": 6,
