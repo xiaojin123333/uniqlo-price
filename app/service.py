@@ -11,7 +11,11 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from .config import Settings
+from .config import (
+    DEFAULT_REFRESH_SLOTS,
+    Settings,
+    format_deal_extra_slots,
+)
 from .db import Database
 from .github_sync import GitHubDataSync
 from .uniqlo import (
@@ -63,6 +67,76 @@ def next_daily_deal_ts(now_ts: int, hour: int, minute: int) -> int:
     if int(scheduled.timestamp()) <= int(now_ts):
         scheduled += timedelta(days=1)
     return int(scheduled.timestamp())
+
+
+def _clock_slots(slots: Any) -> List[Tuple[int, int]]:
+    """把 ("00:05", "08:05") 转成 [(0, 5), (8, 5)]，忽略无效项。"""
+    parsed: List[Tuple[int, int]] = []
+    for value in slots or ():
+        try:
+            hour_text, minute_text = str(value).split(":", 1)
+            hour, minute = int(hour_text), int(minute_text)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            parsed.append((hour, minute))
+    return sorted(set(parsed))
+
+
+def _day_slot_timestamps(day_dt: datetime, clock_slots: List[Tuple[int, int]]) -> List[int]:
+    day = day_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    return sorted({int(day.replace(hour=hour, minute=minute).timestamp()) for hour, minute in clock_slots})
+
+
+def next_refresh_slot_after(now_ts: int, slots: Any) -> int:
+    """返回严格晚于 now_ts 的下一个关注刷新档期（北京时间）。"""
+    clock_slots = _clock_slots(slots) or _clock_slots(DEFAULT_REFRESH_SLOTS)
+    now_dt = datetime.fromtimestamp(int(now_ts), BEIJING_TZ)
+    for offset in (0, 1):
+        for timestamp in _day_slot_timestamps(now_dt + timedelta(days=offset), clock_slots):
+            if timestamp > int(now_ts):
+                return timestamp
+    raise ValueError("没有可用的刷新档期")
+
+
+def latest_refresh_slot_at_or_before(now_ts: int, slots: Any) -> int:
+    """返回不晚于 now_ts 的最近一个关注刷新档期（北京时间）。"""
+    clock_slots = _clock_slots(slots) or _clock_slots(DEFAULT_REFRESH_SLOTS)
+    now_dt = datetime.fromtimestamp(int(now_ts), BEIJING_TZ)
+    for offset in (0, -1):
+        timestamps = _day_slot_timestamps(now_dt + timedelta(days=offset), clock_slots)
+        for timestamp in reversed(timestamps):
+            if timestamp <= int(now_ts):
+                return timestamp
+    raise ValueError("没有可用的刷新档期")
+
+
+def _deal_target_timestamps(day_dt: datetime, settings: Settings) -> List[int]:
+    day = day_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    targets = {int(day.replace(hour=settings.deals_hour, minute=settings.deals_minute).timestamp())}
+    for weekday, hour, minute in getattr(settings, "deals_extra_slots", ()) or ():
+        if int(weekday) == day.weekday():
+            targets.add(int(day.replace(hour=int(hour), minute=int(minute)).timestamp()))
+    return sorted(targets)
+
+
+def next_deal_target_after(now_ts: int, settings: Settings) -> int:
+    """下一次全站折扣扫描时刻：每天固定时间，外加可配置的每周追加档期。"""
+    now_dt = datetime.fromtimestamp(int(now_ts), BEIJING_TZ)
+    for offset in range(0, 8):
+        for timestamp in _deal_target_timestamps(now_dt + timedelta(days=offset), settings):
+            if timestamp > int(now_ts):
+                return timestamp
+    raise ValueError("没有可用的折扣扫描档期")
+
+
+def latest_deal_target_at_or_before(now_ts: int, settings: Settings) -> int:
+    now_dt = datetime.fromtimestamp(int(now_ts), BEIJING_TZ)
+    for offset in (0, -1):
+        for timestamp in reversed(_deal_target_timestamps(now_dt + timedelta(days=offset), settings)):
+            if timestamp <= int(now_ts):
+                return timestamp
+    raise ValueError("没有可用的折扣扫描档期")
 
 
 def classify_deal(price: Any, origin_price: Any) -> Optional[str]:
@@ -192,6 +266,9 @@ class PriceService:
         self._refresh_lock = asyncio.Lock()
         self._deals_lock = asyncio.Lock()
         self._github_sync_lock = asyncio.Lock()
+        # 本轮刷新失败的商品 -> {"due_at": 下次重试时间, "attempts": 已重试次数}
+        # 只在进程内排队：服务重启后由下一个固定档期兜底。
+        self._retry_queue: Dict[str, Dict[str, int]] = {}
         self.github_sync = GitHubDataSync(settings, db)
         self.github_sync_status: Dict[str, Any] = {
             "enabled": self.github_sync.enabled,
@@ -256,6 +333,8 @@ class PriceService:
             "total_skus": stock.get("total_skus"),
             "stock_total": stock.get("total_stock"),
             "in_stock": bool(stock.get("has_stock")),
+            "promo_begin": product.get("promo_begin"),
+            "promo_end": product.get("promo_end"),
         }
         return self.db.record_snapshot_if_changed(product["product_id"], snapshot, now)
 
@@ -324,6 +403,7 @@ class PriceService:
 
     def unfollow(self, product_id: str) -> Dict[str, Any]:
         self.db.set_following(product_id, False, int(time.time()))
+        self._retry_queue.pop(product_id, None)
         return {
             "following": False,
             "product_id": product_id,
@@ -392,6 +472,12 @@ class PriceService:
         items.sort(key=lambda item: (0 if item["stats"].get("trend") == "down" else 1))
         return {"items": items, "count": len(items), "generated_at": int(time.time())}
 
+    @property
+    def next_retry_at(self) -> Optional[int]:
+        if not self._retry_queue:
+            return None
+        return min(int(item.get("due_at") or 0) for item in self._retry_queue.values())
+
     def status(self) -> Dict[str, Any]:
         watchlist = self.watchlist()
         items = watchlist["items"]
@@ -425,10 +511,17 @@ class PriceService:
             "snapshot_count": self.db.count_snapshots(),
             "last_refresh": last_refresh,
             "refresh_interval": self.settings.refresh_interval,
+            "refresh_slots": list(getattr(self.settings, "refresh_slots", DEFAULT_REFRESH_SLOTS)),
+            "refresh_schedule": "、".join(getattr(self.settings, "refresh_slots", DEFAULT_REFRESH_SLOTS)),
             "scheduler_enabled": self.settings.scheduler_enabled,
             "next_refresh_at": self.next_refresh_at,
+            "next_retry_at": self.next_retry_at,
+            "pending_retries": len(self._retry_queue),
             "deals_interval": self.settings.deals_interval,
             "deals_schedule": f"{self.settings.deals_hour:02d}:{self.settings.deals_minute:02d}",
+            "deals_extra_schedule": list(
+                format_deal_extra_slots(getattr(self.settings, "deals_extra_slots", ()) or ())
+            ),
             "next_deals_at": self.next_deals_at,
             "deals": deals_summary,
             "github_sync": dict(self.github_sync_status),
@@ -533,9 +626,7 @@ class PriceService:
                     cautious_count,
                     scan_date=scan_date,
                 )
-                self.next_deals_at = next_daily_deal_ts(
-                    finished_at, self.settings.deals_hour, self.settings.deals_minute
-                )
+                self.next_deals_at = next_deal_target_after(finished_at, self.settings)
                 logger.info(
                     "每日折扣扫描完成：%s 款（好价 %s / 按需 %s / 谨慎 %s）",
                     len(items),
@@ -588,6 +679,7 @@ class PriceService:
             counts["needed"] = sum(1 for item in items if item["tier"] == "needed")
             counts["cautious"] = sum(1 for item in items if item["tier"] == "cautious")
         last_run = self.db.get_last_deal_run()
+        recent_runs = self.db.list_deal_runs(limit=20, successful_only=True)
         return {
             "scan_date": latest["scan_date"] if latest else None,
             "captured_at": latest["captured_at"] if latest else None,
@@ -595,8 +687,12 @@ class PriceService:
             "counts": counts,
             "items": items,
             "last_run": last_run,
+            "recent_runs": recent_runs,
             "interval": self.settings.deals_interval,
             "schedule": f"{self.settings.deals_hour:02d}:{self.settings.deals_minute:02d}",
+            "extra_schedule": list(
+                format_deal_extra_slots(getattr(self.settings, "deals_extra_slots", ()) or ())
+            ),
             "next_scan_at": self.next_deals_at,
             "tiers": {
                 "good": {"label": DEAL_TIER_LABELS["good"], "rule": "≤ 5折"},
@@ -632,7 +728,25 @@ class PriceService:
     async def refresh_watchlist(self, trigger: str = "manual") -> Dict[str, Any]:
         async with self._refresh_lock:
             started_at = int(time.time())
-            rows = self.db.list_following()
+            all_rows = self.db.list_following()
+            row_by_id = {row["product_id"]: row for row in all_rows}
+            # 已取消关注的商品不再保留重试任务。
+            for product_id in list(self._retry_queue):
+                if product_id not in row_by_id:
+                    self._retry_queue.pop(product_id, None)
+            if trigger == "retry":
+                # 只重试已经到期的失败商品；每个失败结果只自动重试一次。
+                due_ids = {
+                    product_id
+                    for product_id, info in self._retry_queue.items()
+                    if int(info.get("due_at") or 0) <= started_at
+                }
+                rows = [row for row in all_rows if row["product_id"] in due_ids]
+                # 取出本次重试任务：成功或再次失败都不会自动重排，避免断网时反复请求。
+                for product_id in due_ids:
+                    self._retry_queue.pop(product_id, None)
+            else:
+                rows = all_rows
             total = len(rows)
             run_id = self.db.create_refresh_run(trigger, started_at, total)
             semaphore = asyncio.Semaphore(2)
@@ -658,6 +772,7 @@ class PriceService:
                 for row, result in zip(rows, results):
                     if result.get("ok"):
                         succeeded += 1
+                        self._retry_queue.pop(row["product_id"], None)
                     else:
                         failed += 1
                         errors.append(
@@ -680,7 +795,17 @@ class PriceService:
                 for item in errors[:5]
             )
             self.db.finish_refresh_run(run_id, finished_at, succeeded, failed, error_summary or None)
-            self.next_refresh_at = finished_at + self.settings.refresh_interval
+            retry_delay = max(60, int(getattr(self.settings, "retry_delay", 900)))
+            if trigger != "retry":
+                for item in errors:
+                    self._retry_queue[item["product_id"]] = {
+                        "due_at": finished_at + retry_delay,
+                        "attempts": 0,
+                    }
+            # 定时循环会按固定档期覆盖此值；这里先给出便于接口读取的预期时间。
+            self.next_refresh_at = next_refresh_slot_after(
+                finished_at, getattr(self.settings, "refresh_slots", DEFAULT_REFRESH_SLOTS)
+            )
             return {
                 "run_id": run_id,
                 "trigger": trigger,
@@ -690,24 +815,38 @@ class PriceService:
                 "started_at": started_at,
                 "finished_at": finished_at,
                 "errors": errors,
+                "retry_scheduled": len(self._retry_queue),
             }
 
 
 async def scheduler_loop(service: PriceService) -> None:
-    """进程内定时器：刷新间隔由 UQ_REFRESH_INTERVAL 控制，默认 6 小时。"""
-    logger.info("自动刷新任务已启动，每 %s 秒检查一次", service.settings.refresh_interval)
-    # 没有历史刷新记录时，首次运行时间必须是固定值；否则每次循环都会重新计算
-    # now + 8，delay 永远大于 0，自动刷新就永远不会真正触发。
-    first_run_at = int(time.time()) + 8
+    """进程内定时器：关注商品按北京时间固定档期刷新，失败商品单独延迟重试。"""
+    slots = tuple(getattr(service.settings, "refresh_slots", DEFAULT_REFRESH_SLOTS))
+    retry_delay = max(60, int(getattr(service.settings, "retry_delay", 900)))
+    logger.info(
+        "关注商品自动刷新任务已启动，固定档期（北京时间）：%s；失败后 %s 分钟重试",
+        "、".join(slots),
+        retry_delay // 60,
+    )
+    # 启动时若发现最近一个档期还没有自动刷新记录，则稍等几秒补跑一次。
+    # 用固定 startup_at，避免每次循环重新计算 now + 8 而永远等不到执行。
+    startup_at = int(time.time())
     while True:
         try:
             now = int(time.time())
-            last = service.db.get_last_refresh()
-            if last and last.get("finished_at"):
-                next_at = int(last["finished_at"]) + service.settings.refresh_interval
+            last_auto = service.db.get_last_refresh(trigger="auto")
+            last_auto_at = 0
+            if last_auto:
+                last_auto_at = int(last_auto.get("started_at") or last_auto.get("finished_at") or 0)
+            latest_due = latest_refresh_slot_at_or_before(now, slots)
+            if last_auto_at < latest_due:
+                slot_next = max(latest_due, startup_at + 8)
             else:
-                # 首次启动后稍等几秒再跑第一次，不阻塞服务启动。
-                next_at = first_run_at
+                slot_next = next_refresh_slot_after(now, slots)
+            retry_due = service.next_retry_at if hasattr(service, "next_retry_at") else None
+            next_at = slot_next
+            if retry_due is not None and retry_due < slot_next:
+                next_at = retry_due
             service.next_refresh_at = next_at
             delay = next_at - now
             if delay > 0:
@@ -716,66 +855,65 @@ async def scheduler_loop(service: PriceService) -> None:
             if service._refresh_lock.locked():
                 await asyncio.sleep(5)
                 continue
-            logger.info("开始自动刷新关注商品")
-            result = await service.refresh_watchlist(trigger="auto")
-            logger.info(
-                "自动刷新完成：共 %s 件，成功 %s，失败 %s",
-                result["total"],
-                result["succeeded"],
-                result["failed"],
-            )
+            if slot_next <= now:
+                logger.info("开始自动刷新关注商品（固定档期）")
+                result = await service.refresh_watchlist(trigger="auto")
+                logger.info(
+                    "自动刷新完成：共 %s 件，成功 %s，失败 %s，待重试 %s 件",
+                    result["total"],
+                    result["succeeded"],
+                    result["failed"],
+                    result.get("retry_scheduled", 0),
+                )
+            else:
+                logger.info("开始重试上次刷新失败的关注商品")
+                result = await service.refresh_watchlist(trigger="retry")
+                logger.info(
+                    "失败重试完成：共 %s 件，成功 %s，失败 %s",
+                    result["total"],
+                    result["succeeded"],
+                    result["failed"],
+                )
         except asyncio.CancelledError:
             logger.info("自动刷新任务已停止")
             raise
         except Exception:
             logger.exception("自动刷新任务发生异常")
-            service.next_refresh_at = int(time.time()) + service.settings.refresh_interval
             await asyncio.sleep(60)
 
 
 async def deals_scheduler_loop(service: PriceService) -> None:
-    """进程内定时器：每天北京时间固定时刻（默认 08:15）扫描官网折扣商品。"""
+    """进程内定时器：每天 08:15 扫描折扣商品，周五 08:45 再复核一次。"""
+    extra_text = format_deal_extra_slots(getattr(service.settings, "deals_extra_slots", ()) or ())
     logger.info(
-        "每日折扣力度扫描任务已启动，每天 %02d:%02d（北京时间）执行",
+        "每日折扣力度扫描任务已启动，每天 %02d:%02d（北京时间）执行%s",
         service.settings.deals_hour,
         service.settings.deals_minute,
+        "；追加档期：" + "、".join(extra_text) if extra_text else "",
     )
     startup_at = int(time.time())
     while True:
         try:
             now = int(time.time())
-            now_dt = datetime.fromtimestamp(now, BEIJING_TZ)
-            today = now_dt.strftime("%Y-%m-%d")
-            scheduled_dt = now_dt.replace(
-                hour=service.settings.deals_hour,
-                minute=service.settings.deals_minute,
-                second=0,
-                microsecond=0,
-            )
-            scheduled_ts = int(scheduled_dt.timestamp())
+            latest_due = latest_deal_target_at_or_before(now, service.settings)
             last_ok = service.db.get_last_deal_run(successful_only=True)
             last_any = service.db.get_last_deal_run()
-            last_ok_date = last_ok.get("scan_date") if last_ok else None
             last_ok_finished = int(last_ok.get("finished_at") or 0) if last_ok else 0
-            today_satisfied = (
-                last_ok_date == today and last_ok_finished >= scheduled_ts
-            )
-
-            if (
-                not today_satisfied
-                and last_any
+            satisfied = last_ok_finished >= latest_due
+            next_target = next_deal_target_after(now, service.settings)
+            if satisfied:
+                next_at = next_target
+            elif (
+                last_any
                 and last_any.get("error")
                 and last_any.get("finished_at")
+                and int(last_any["finished_at"]) >= latest_due
             ):
-                # 今天的扫描失败了：1 小时后重试，避免偶发网络问题导致今天没有数据。
-                next_at = int(last_any["finished_at"]) + 3600
-            elif today_satisfied:
-                # 今天到点后已经成功扫描过：排到明天同一时刻。
-                next_at = int((scheduled_dt + timedelta(days=1)).timestamp())
+                # 最近一次尝试失败：1 小时后重试；若期间有更早的追加档期则按档期执行。
+                next_at = min(int(last_any["finished_at"]) + 3600, next_target)
             else:
-                # 今天还没扫描：到点执行；如果启动时已经过了今天的时刻，
-                # 则在启动后 12 秒补扫（用固定 startup_at，避免反复重置等待）。
-                next_at = max(scheduled_ts, startup_at + 12)
+                # 当前档期还没完成：到点执行；如果启动时已经过点，则启动后 12 秒补扫。
+                next_at = max(latest_due, startup_at + 12)
             service.next_deals_at = next_at
             delay = next_at - now
             if delay > 0:

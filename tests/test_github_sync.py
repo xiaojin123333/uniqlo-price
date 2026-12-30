@@ -29,6 +29,7 @@ def deal_item(product_id, code, name, price, origin, tier, gender_group, categor
         "category": category,
         "image_url": "https://www.uniqlo.cn/hmall/test/%s/main/first/561/1.jpg" % product_id,
         "product_url": "https://www.uniqlo.cn/product-detail.html?productCode=%s" % product_id,
+        "promo_begin": 1798156800 if label == "time_doptimal" else None,
         "promo_end": 1799337600,
         # 故意附带非公开字段，导出时不应出现
         "following": True,
@@ -54,6 +55,7 @@ def test_snapshot_contains_only_public_fields():
     assert exported["tier_label"] == "好价购买"
     assert exported["gender_group"] == "女装"
     assert exported["category"] == "外套"
+    assert exported["promo_begin"] == 1798156800
     assert "following" not in exported
     assert "secret" not in exported
     text = dump_snapshot(snapshot)
@@ -96,6 +98,7 @@ def test_github_data_sync_creates_branch_and_keeps_history(tmp_path):
     assert first["branch"] == "data"
     assert first["latest_date"] == "2026-12-29"
     assert first["snapshot_count"] == 1
+    assert first["run_count"] == 1
     assert first["total"] == 2
     assert first["counts"] == {"good": 1, "needed": 1, "cautious": 0}
     assert first["commit"]
@@ -112,6 +115,7 @@ def test_github_data_sync_creates_branch_and_keeps_history(tmp_path):
     assert third["synced"] is True
     assert third["latest_date"] == "2026-12-30"
     assert third["snapshot_count"] == 2
+    assert third["run_count"] == 2
     assert third["total"] == 1
     assert third["commit"] != first["commit"]
 
@@ -134,7 +138,14 @@ def test_github_data_sync_creates_branch_and_keeps_history(tmp_path):
     assert day2_file["total"] == 1
     summary = json.loads((check / "summary.json").read_text(encoding="utf-8"))
     assert summary["snapshot_count"] == 2
+    assert summary["run_count"] == 2
     assert [entry["date"] for entry in summary["dates"]] == ["2026-12-30", "2026-12-29"]
+    # 每次成功扫描都有一份独立明细，顶部带 run_id 和触发方式。
+    run1 = json.loads((check / "runs" / "1.json").read_text(encoding="utf-8"))
+    run2 = json.loads((check / "runs" / "2.json").read_text(encoding="utf-8"))
+    assert run1["run_id"] == 1 and run1["trigger"] == "auto"
+    assert run1["total"] == 2 and run1["items"][0]["promo_begin"] == 1798156800
+    assert run2["run_id"] == 2 and run2["total"] == 1
     assert (check / "README.md").is_file()
     assert (check / ".gitattributes").is_file()
     # 数据分支不包含任何个人/数据库文件
@@ -147,6 +158,8 @@ def test_github_data_sync_creates_branch_and_keeps_history(tmp_path):
         "archive/2026-12-29.json",
         "archive/2026-12-30.json",
         "latest.json",
+        "runs/1.json",
+        "runs/2.json",
         "summary.json",
     }
     # main 分支不受影响

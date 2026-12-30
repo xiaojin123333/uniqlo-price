@@ -36,6 +36,7 @@ PUBLIC_ITEM_FIELDS = (
     "tier",
     "label",
     "status_label",
+    "promo_begin",
     "promo_end",
     "image_url",
     "product_url",
@@ -47,9 +48,10 @@ DATA_README = """# uniqlo-price 折扣数据归档
 
 ## 文件
 
-- `latest.json`：最新一天的完整快照
-- `archive/YYYY-MM-DD.json`：每天一份完整历史快照，永久保留（同一天重新扫描会更新当天文件）
-- `summary.json`：所有历史日期的数量和档位汇总
+- `latest.json`：最新一天的完整快照（当天最后一次成功扫描）
+- `archive/YYYY-MM-DD.json`：按天归档，保留当天最后一次成功扫描
+- `runs/<run_id>.json`：每一次成功扫描的完整明细，追加保留（包括同一天的多次扫描）
+- `summary.json`：历史日期、扫描次数和档位汇总
 
 ## 分档规则
 
@@ -70,6 +72,7 @@ DATA_README = """# uniqlo-price 折扣数据归档
 - `price` / `origin_price` / `discount`
 - `tier` / `tier_label`：折扣档位
 - `label` / `status_label`：促销标签（限时特优 / 超值精选）
+- `promo_begin`：促销开始时间戳（限时特优通常会给出，可能为空）
 - `promo_end`：促销截止时间戳（可能为空）
 - `image_url` / `product_url`：官网商品图与商品详情链接
 
@@ -99,8 +102,8 @@ def build_snapshot(scan_date: str, data: Dict[str, Any], schedule: str) -> Dict[
         if item.get("tier") in counts:
             counts[str(item["tier"])] += 1
         items.append(item)
-    return {
-        "schema_version": 1,
+    snapshot = {
+        "schema_version": 2,
         "source": "https://www.uniqlo.cn",
         "note": "公开折扣商品快照，仅供参考；价格和库存以官网为准。",
         "scan_date": scan_date,
@@ -111,6 +114,10 @@ def build_snapshot(scan_date: str, data: Dict[str, Any], schedule: str) -> Dict[
         "counts": counts,
         "items": items,
     }
+    for key in ("run_id", "trigger", "started_at"):
+        if data.get(key) is not None:
+            snapshot[key] = data.get(key)
+    return snapshot
 
 
 def dump_snapshot(snapshot: Dict[str, Any]) -> str:
@@ -128,7 +135,7 @@ def dump_snapshot(snapshot: Dict[str, Any]) -> str:
 
 
 def export_snapshots(db: Database, target_dir: Path, schedule: str) -> Dict[str, Any]:
-    """把数据库里所有日期的公开折扣数据导出到工作目录。"""
+    """把数据库里按天归档和每一次成功扫描的公开折扣数据导出到工作目录。"""
     target_dir = Path(target_dir)
     dates = db.get_deal_dates()
     if not dates:
@@ -158,13 +165,45 @@ def export_snapshots(db: Database, target_dir: Path, schedule: str) -> Dict[str,
     if not summary_dates:
         raise RuntimeError("数据库里没有可导出的折扣商品")
     _write_if_changed(target_dir / "latest.json", latest_text)
+    # 每一次成功扫描单独留一份，同一天手动重新扫描不会覆盖之前的明细。
+    runs_dir = target_dir / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    run_entries: List[Dict[str, Any]] = []
+    for run in db.list_deal_runs(limit=1000, successful_only=True):
+        run_id = int(run["id"])
+        run_data = db.get_deal_run_items(run_id)
+        if not run_data or not run_data.get("items"):
+            continue
+        snapshot = build_snapshot(
+            str(run_data.get("scan_date") or run.get("scan_date") or ""),
+            {
+                "captured_at": run_data.get("captured_at"),
+                "items": run_data["items"],
+                "run_id": run_id,
+                "trigger": run.get("trigger"),
+                "started_at": run.get("started_at"),
+            },
+            schedule,
+        )
+        _write_if_changed(runs_dir / (str(run_id) + ".json"), dump_snapshot(snapshot))
+        run_entries.append(
+            {
+                "run_id": run_id,
+                "scan_date": snapshot.get("scan_date"),
+                "captured_at": snapshot.get("captured_at"),
+                "trigger": run.get("trigger"),
+                "total": snapshot["total"],
+            }
+        )
     summary = {
-        "schema_version": 1,
+        "schema_version": 2,
         "timezone": "Asia/Shanghai",
         "schedule": schedule,
         "latest_date": latest_date,
         "snapshot_count": len(summary_dates),
         "dates": list(reversed(summary_dates)),
+        "run_count": len(run_entries),
+        "runs": run_entries,
     }
     _write_if_changed(
         target_dir / "summary.json",
@@ -176,6 +215,7 @@ def export_snapshots(db: Database, target_dir: Path, schedule: str) -> Dict[str,
     return {
         "latest_date": latest_date,
         "snapshot_count": len(summary_dates),
+        "run_count": len(run_entries),
         "total": latest_meta["total"],
         "counts": latest_meta["counts"],
     }

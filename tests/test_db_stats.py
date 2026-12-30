@@ -50,6 +50,12 @@ def test_snapshot_deduplication_and_price_stats(tmp_path):
     history = db.get_snapshots(pid)
     assert [item["captured_at"] for item in history] == [1000, 2000, 3000, 4000]
     assert [item["price"] for item in history] == [399, 299.0, 249.0, 249.0]
+    assert [item["changed_fields"] for item in history] == [
+        "init",
+        "price,label",
+        "price,label",
+        "stock",
+    ]
     assert history[-1]["available_skus"] == 20
 
     stats = compute_price_stats(history)
@@ -68,6 +74,51 @@ def test_snapshot_deduplication_and_price_stats(tmp_path):
     assert stats["price_changed_at"] == 3000
     assert stats["lowest_at"] == 3000
     assert db.count_snapshots() == 4
+
+
+def test_snapshot_records_promo_window_and_marks_stock_only_noise(tmp_path):
+    db = Database(tmp_path / "test.db")
+    db.init_schema()
+    payload = detail_payload()
+    product = payload["product"]
+    pid = product["product_id"]
+    db.upsert_product(product, json.dumps(payload, ensure_ascii=False), 1000)
+    snap = {
+        "price": 399,
+        "origin_price": 599,
+        "label": "",
+        "status_label": "",
+        "available_skus": 21,
+        "total_skus": 21,
+        "stock_total": 400,
+        "in_stock": True,
+        "promo_begin": None,
+        "promo_end": None,
+    }
+    assert db.record_snapshot_if_changed(pid, snap, 1000) is True
+    promo = dict(
+        snap,
+        price=299.0,
+        label="time_doptimal",
+        status_label="限时特优",
+        promo_begin=1100,
+        promo_end=2000,
+    )
+    assert db.record_snapshot_if_changed(pid, promo, 1200) is True
+    # 仅活动截止时间延长：价格未变也要记录为促销信息变化，而不是库存变化。
+    extended = dict(promo, promo_end=2100)
+    assert db.record_snapshot_if_changed(pid, extended, 1300) is True
+    fewer_sizes = dict(extended, available_skus=20)
+    assert db.record_snapshot_if_changed(pid, fewer_sizes, 1400) is True
+    history = db.get_snapshots(pid)
+    assert [item["changed_fields"] for item in history] == [
+        "init",
+        "price,label,promo_begin,promo_end",
+        "promo_end",
+        "stock",
+    ]
+    assert history[1]["promo_begin"] == 1100
+    assert [item["promo_end"] for item in history] == [None, 2000, 2100, 2100]
 
 
 def test_follow_state_and_followed_at(tmp_path):

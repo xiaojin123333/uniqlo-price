@@ -7,7 +7,12 @@ from fastapi.testclient import TestClient
 
 from app.config import BASE_DIR, Settings
 from app.main import create_app
-from app.service import classify_deal, classify_deal_category, classify_deal_gender, next_daily_deal_ts
+from app.service import (
+    classify_deal,
+    classify_deal_category,
+    classify_deal_gender,
+    next_deal_target_after,
+)
 
 
 def raw_item(product_id, code, name, price, origin, label="concessional_rate", gender="男装"):
@@ -101,6 +106,8 @@ class FakeDealUpstream:
     def __init__(self):
         self.calls = []
         self.good = raw_item("u0000000000001", "500001", "好价测试外套", 199, 399, "time_doptimal", "男装")
+        self.good["timeLimitedBegin"] = 1798156800000
+        self.good["timeLimitedEnd"] = 1798646399000
         self.needed = raw_item("u0000000000002", "500002", "按需测试衬衫", 249, 399, "concessional_rate", "女装")
         self.cautious = raw_item("u0000000000003", "500003", "谨慎测试长裤", 299, 399, "concessional_rate", "男童")
         self.full_price = raw_item("u0000000000004", "500004", "原价测试袜子", 399, 399, "concessional_rate")
@@ -166,6 +173,8 @@ def test_deals_api_scan_tiers_dedupe_and_idempotency(tmp_path):
         assert good["price"] == 199
         assert good["origin_price"] == 399
         assert good["status_label"] == "限时特优"
+        assert good["promo_begin"] == 1798156800
+        assert good["promo_end"] == 1798646399
         assert good["followed"] is False
         assert good["gender_group"] == "男装"
         assert good["category"] == "外套"
@@ -186,8 +195,10 @@ def test_deals_api_scan_tiers_dedupe_and_idempotency(tmp_path):
         assert status["deals_interval"] == 86400
         assert status["deals_schedule"] == "08:15"
         assert data["schedule"] == "08:15"
+        assert data["extra_schedule"] == ["周五 08:45"]
         assert status["next_deals_at"] is not None
-        assert status["next_deals_at"] == next_daily_deal_ts(data["captured_at"], 8, 15)
+        assert status["deals_extra_schedule"] == ["周五 08:45"]
+        assert status["next_deals_at"] == next_deal_target_after(data["captured_at"], make_settings(tmp_path))
 
         # 同一天再次扫描：整天替换，不产生重复行
         res2 = client.post("/api/deals/refresh")
@@ -196,6 +207,15 @@ def test_deals_api_scan_tiers_dedupe_and_idempotency(tmp_path):
         data2 = client.get("/api/deals").json()
         assert data2["total"] == 3
         assert len({item["product_id"] for item in data2["items"]}) == 3
+        # 同一天再次扫描：页面取最新一次，但两次扫描的明细都按 run_id 保留。
+        runs = data2["recent_runs"]
+        assert len(runs) == 2
+        assert runs[0]["id"] > runs[1]["id"]
+        for run in runs:
+            saved = app.state.db.get_deal_run_items(run["id"])
+            assert saved is not None
+            assert len(saved["items"]) == 3
+        assert "promo_begin" in data2["items"][0]
         # 关注状态会同步到折扣列表
         client.post("/api/watchlist/u0000000000001")
         data3 = client.get("/api/deals").json()

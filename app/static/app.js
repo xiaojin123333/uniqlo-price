@@ -453,12 +453,22 @@
   function refreshNoteText(status) {
     if (!status) return "自动刷新已开启";
     if (status.scheduler_enabled === false) return "自动刷新已关闭，可手动刷新";
-    let text = "自动刷新：每 " + formatInterval(status.refresh_interval);
+    const slots = Array.isArray(status.refresh_slots) ? status.refresh_slots : [];
+    let text = slots.length
+      ? "自动刷新：每天 " + slots.join("、") + "（北京时间）"
+      : "自动刷新：每 " + formatInterval(status.refresh_interval);
     const last = status.last_refresh;
     if (last && last.finished_at) {
       text += " · 上次 " + fmtRelative(last.finished_at);
       if (last.failed > 0) text += "（" + last.failed + " 件失败）";
     }
+    if (status.pending_retries > 0) text += " · " + status.pending_retries + " 件等待重试";
+    return text;
+  }
+
+  function dealScheduleText(schedule, extras) {
+    let text = "每天 " + (schedule || "08:15") + " 自动扫描";
+    if (Array.isArray(extras) && extras.length) text += "，" + extras.join("、") + " 追加复核";
     return text;
   }
 
@@ -824,7 +834,7 @@
           "<div>" +
             '<p class="eyebrow">DAILY DEALS</p>' +
             "<h2>今日折扣力度</h2>" +
-            '<p class="home-deals-sub">每天 ' + esc((status && status.deals_schedule) || "08:15") + " 扫描 · " + esc(fmtRelative(deals.captured_at)) + "更新 · 共 " + fmtCount(deals.total) + " 款折扣商品</p>" +
+            '<p class="home-deals-sub">' + esc(dealScheduleText(status && status.deals_schedule, status && status.deals_extra_schedule)) + " · " + esc(fmtRelative(deals.captured_at)) + "更新 · 共 " + fmtCount(deals.total) + " 款折扣商品</p>" +
           "</div>" +
           '<a class="btn btn-outline btn-sm" href="#/deals">查看全部 →</a>' +
         "</div>" +
@@ -847,7 +857,7 @@
         '<div class="page-head">' +
           '<p class="eyebrow">DAILY DEALS</p>' +
           '<h1 class="page-title">每日折扣力度</h1>' +
-          '<p class="page-lede">每天自动扫描一次优衣库官网当前的「限时特优」「超值精选」商品，按原价折扣力度分成三档。分档只看价格力度，不代表款式适合你。</p>' +
+          '<p class="page-lede">每天定时扫描优衣库官网当前的「限时特优」「超值精选」商品（周五多复核一次），按原价折扣力度分成三档。分档只看价格力度，不代表款式适合你。每次成功扫描都会留档。</p>' +
         "</div>" +
         '<div id="dealsContent"><div class="state-card"><p>正在读取今日折扣数据…</p></div></div>' +
       "</div>";
@@ -893,7 +903,7 @@
     const counts = d.counts || {};
     area.innerHTML =
       '<div class="deals-toolbar">' +
-        '<div class="deals-meta"><span class="live-dot"></span>每天 ' + esc(d.schedule || "08:15") + " 自动扫描 · 本次扫描于 " + esc(fmtDateTime(d.captured_at)) + " · 共 <strong>" + fmtCount(d.total) + "</strong> 款折扣商品</div>" +
+        '<div class="deals-meta"><span class="live-dot"></span>' + esc(dealScheduleText(d.schedule, d.extra_schedule)) + " · 本次扫描于 " + esc(fmtDateTime(d.captured_at)) + " · 共 <strong>" + fmtCount(d.total) + "</strong> 款折扣商品</div>" +
         '<button class="btn btn-soft btn-sm" type="button" data-action="refresh-deals" id="refreshDealsBtn">' + icon("refresh") + '<span class="refresh-label">重新扫描</span></button>' +
       "</div>" +
       '<div class="tier-tabs" role="tablist" aria-label="折扣力度分档">' +
@@ -1581,6 +1591,12 @@
       let changeHtml = "";
       if (diff < 0) changeHtml = '<span class="hist-change down">↓ ¥' + fmtPrice(Math.abs(diff)) + "</span>";
       else if (diff > 0) changeHtml = '<span class="hist-change up">↑ ¥' + fmtPrice(diff) + "</span>";
+      else {
+        const fields = String(item.changed_fields || "").split(",").filter(Boolean);
+        if (fields.length && fields.every(function (field) { return field === "stock"; })) {
+          changeHtml = '<span class="hist-change stock">仅库存变动</span>';
+        }
+      }
       const origin = Number(item.origin_price);
       const hasOrigin = Number.isFinite(origin) && origin > current;
       const badge = statusBadge(item);
@@ -1600,8 +1616,8 @@
     }).reverse().join("");
     const note =
       history.length <= 1
-        ? "价位记录从首次查询这件商品开始。目前只有 1 条记录，之后价格、促销标签或有货尺码变化时会自动追加；关注后也会定时检查。"
-        : "曲线只统计本工具开始查询之后的记录。价格未变化的时间段不会重复写入记录点；关注时间越长，参考价值越高。";
+        ? "价位记录从首次查询这件商品开始。目前只有 1 条记录，之后价格、促销信息或有货尺码变化时会自动追加；关注后按固定档期检查。"
+        : "曲线只统计本工具开始查询之后的记录。价格未变化的时间段不会重复写入价格点；仅库存变化会留在明细并标注，关注时间越长参考价值越高。";
     return (
       '<section class="panel history-panel" aria-labelledby="historyTitle">' +
         '<div class="panel-head">' +

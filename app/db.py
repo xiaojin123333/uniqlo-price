@@ -47,6 +47,9 @@ CREATE TABLE IF NOT EXISTS snapshots (
     total_skus INTEGER,
     stock_total INTEGER,
     in_stock INTEGER NOT NULL DEFAULT 0,
+    promo_begin INTEGER,
+    promo_end INTEGER,
+    changed_fields TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (product_id) REFERENCES products(product_id)
 );
 
@@ -94,9 +97,37 @@ CREATE TABLE IF NOT EXISTS daily_deals (
     category TEXT NOT NULL DEFAULT '',
     image_url TEXT NOT NULL DEFAULT '',
     product_url TEXT NOT NULL DEFAULT '',
+    promo_begin INTEGER,
     promo_end INTEGER,
     captured_at INTEGER NOT NULL,
     UNIQUE (scan_date, product_id)
+);
+
+-- 每次扫描的完整明细（追加保留）；daily_deals 只保存每天最新一次，供页面和按日归档使用。
+CREATE TABLE IF NOT EXISTS deal_run_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL,
+    scan_date TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    code TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    full_name TEXT NOT NULL DEFAULT '',
+    gender TEXT NOT NULL DEFAULT '',
+    season TEXT NOT NULL DEFAULT '',
+    price REAL NOT NULL,
+    origin_price REAL NOT NULL,
+    discount REAL NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    status_label TEXT NOT NULL DEFAULT '',
+    tier TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
+    image_url TEXT NOT NULL DEFAULT '',
+    product_url TEXT NOT NULL DEFAULT '',
+    promo_begin INTEGER,
+    promo_end INTEGER,
+    captured_at INTEGER NOT NULL,
+    gender_group TEXT NOT NULL DEFAULT '',
+    UNIQUE (run_id, product_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_snapshots_product_time
@@ -109,6 +140,8 @@ CREATE INDEX IF NOT EXISTS idx_deal_runs_finished
     ON deal_runs(finished_at);
 CREATE INDEX IF NOT EXISTS idx_daily_deals_scan
     ON daily_deals(scan_date, tier, discount);
+CREATE INDEX IF NOT EXISTS idx_deal_run_items_run
+    ON deal_run_items(run_id, tier, discount);
 """
 
 
@@ -138,6 +171,33 @@ class Database:
                 conn.execute("ALTER TABLE daily_deals ADD COLUMN gender_group TEXT NOT NULL DEFAULT ''")
             if "category" not in existing:
                 conn.execute("ALTER TABLE daily_deals ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+            if "promo_begin" not in existing:
+                conn.execute("ALTER TABLE daily_deals ADD COLUMN promo_begin INTEGER")
+            snapshot_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(snapshots)").fetchall()
+            }
+            if "promo_begin" not in snapshot_columns:
+                conn.execute("ALTER TABLE snapshots ADD COLUMN promo_begin INTEGER")
+            if "promo_end" not in snapshot_columns:
+                conn.execute("ALTER TABLE snapshots ADD COLUMN promo_end INTEGER")
+            if "changed_fields" not in snapshot_columns:
+                conn.execute("ALTER TABLE snapshots ADD COLUMN changed_fields TEXT NOT NULL DEFAULT ''")
+            # 旧库升级：把每天最新一份快照补进按次保留表；已被旧版本覆盖的更早扫描无法恢复。
+            has_run_items = conn.execute("SELECT COUNT(*) AS n FROM deal_run_items").fetchone()["n"]
+            if not has_run_items:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO deal_run_items (
+                        run_id, scan_date, product_id, code, name, full_name, gender, gender_group,
+                        season, price, origin_price, discount, label, status_label, tier, category,
+                        image_url, product_url, promo_begin, promo_end, captured_at
+                    )
+                    SELECT run_id, scan_date, product_id, code, name, full_name, gender, gender_group,
+                           season, price, origin_price, discount, label, status_label, tier, category,
+                           image_url, product_url, promo_begin, promo_end, captured_at
+                    FROM daily_deals
+                    """
+                )
             conn.commit()
         finally:
             conn.close()
@@ -261,37 +321,52 @@ class Database:
             conn.close()
 
     def record_snapshot_if_changed(self, product_id: str, snap: Dict[str, Any], captured_at: int) -> bool:
-        """仅在价格、促销标签或尺码有货情况变化时新增记录，避免重复数据。"""
+        """仅在价格、促销信息或尺码有货情况变化时新增记录，并标明变化字段。"""
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
             last = conn.execute(
                 """
-                SELECT price, origin_price, label, available_skus, total_skus, in_stock
+                SELECT price, origin_price, label, promo_begin, promo_end,
+                       available_skus, total_skus, in_stock
                 FROM snapshots WHERE product_id = ?
                 ORDER BY captured_at DESC, id DESC LIMIT 1
                 """,
                 (product_id,),
             ).fetchone()
-            changed = last is None
-            if last is not None:
-                changed = any(
-                    (
-                        float(last["price"]) != float(snap["price"]),
-                        float(last["origin_price"] or 0) != float(snap.get("origin_price") or 0),
-                        (last["label"] or "") != (snap.get("label") or ""),
-                        last["available_skus"] != snap.get("available_skus"),
-                        last["total_skus"] != snap.get("total_skus"),
-                        int(last["in_stock"] or 0) != (1 if snap.get("in_stock") else 0),
-                    )
-                )
+            changed_fields: List[str] = []
+            if last is None:
+                changed_fields.append("init")
+            else:
+                if float(last["price"]) != float(snap["price"]):
+                    changed_fields.append("price")
+                if float(last["origin_price"] or 0) != float(snap.get("origin_price") or 0):
+                    changed_fields.append("origin_price")
+                if (last["label"] or "") != (snap.get("label") or ""):
+                    changed_fields.append("label")
+                old_begin = last["promo_begin"] if last["promo_begin"] is not None else None
+                new_begin = snap.get("promo_begin") if snap.get("promo_begin") is not None else None
+                if old_begin != new_begin:
+                    changed_fields.append("promo_begin")
+                old_end = last["promo_end"] if last["promo_end"] is not None else None
+                new_end = snap.get("promo_end") if snap.get("promo_end") is not None else None
+                if old_end != new_end:
+                    changed_fields.append("promo_end")
+                if (
+                    last["available_skus"] != snap.get("available_skus")
+                    or last["total_skus"] != snap.get("total_skus")
+                    or int(last["in_stock"] or 0) != (1 if snap.get("in_stock") else 0)
+                ):
+                    changed_fields.append("stock")
+            changed = bool(changed_fields)
             if changed:
                 conn.execute(
                     """
                     INSERT INTO snapshots (
                         product_id, captured_at, price, origin_price, label, status_label,
-                        available_skus, total_skus, stock_total, in_stock
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        available_skus, total_skus, stock_total, in_stock,
+                        promo_begin, promo_end, changed_fields
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         product_id,
@@ -304,6 +379,9 @@ class Database:
                         snap.get("total_skus"),
                         snap.get("stock_total"),
                         1 if snap.get("in_stock") else 0,
+                        snap.get("promo_begin"),
+                        snap.get("promo_end"),
+                        ",".join(changed_fields),
                     ),
                 )
             conn.commit()
@@ -321,7 +399,8 @@ class Database:
                 """
                 SELECT * FROM (
                     SELECT id, product_id, captured_at, price, origin_price, label, status_label,
-                           available_skus, total_skus, stock_total, in_stock
+                           available_skus, total_skus, stock_total, in_stock,
+                           promo_begin, promo_end, changed_fields
                     FROM snapshots WHERE product_id = ?
                     ORDER BY captured_at DESC, id DESC LIMIT ?
                 ) ORDER BY captured_at ASC, id ASC
@@ -374,16 +453,16 @@ class Database:
         finally:
             conn.close()
 
-    def get_last_refresh(self) -> Optional[Dict[str, Any]]:
+    def get_last_refresh(self, trigger: Optional[str] = None) -> Optional[Dict[str, Any]]:
         conn = self._connect()
         try:
-            row = conn.execute(
-                """
-                SELECT * FROM refresh_runs
-                WHERE finished_at IS NOT NULL
-                ORDER BY finished_at DESC, id DESC LIMIT 1
-                """
-            ).fetchone()
+            sql = "SELECT * FROM refresh_runs WHERE finished_at IS NOT NULL"
+            params: tuple = ()
+            if trigger:
+                sql += " AND trigger = ?"
+                params = (trigger,)
+            sql += " ORDER BY finished_at DESC, id DESC LIMIT 1"
+            row = conn.execute(sql, params).fetchone()
             return dict(row) if row else None
         finally:
             conn.close()
@@ -445,44 +524,61 @@ class Database:
         run_id: int,
         captured_at: int,
     ) -> None:
-        """整天替换某一天的折扣快照，重复扫描同一天不会产生重复数据。"""
+        """保存本次扫描的完整明细，并更新当天的最新快照。
+
+        deal_run_items 按 run_id 追加保留每一次扫描；daily_deals 仍只保留每天最后一次，
+        兼容页面查询和按日导出的既有语义。
+        """
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            rows = [
+                (
+                    run_id,
+                    scan_date,
+                    item.get("product_id", ""),
+                    item.get("code", ""),
+                    item.get("name", ""),
+                    item.get("full_name", ""),
+                    item.get("gender", ""),
+                    item.get("gender_group", ""),
+                    item.get("season", ""),
+                    item.get("price", 0),
+                    item.get("origin_price", 0),
+                    item.get("discount", 0),
+                    item.get("label", ""),
+                    item.get("status_label", ""),
+                    item.get("tier", "cautious"),
+                    item.get("category", "其他"),
+                    item.get("image_url", ""),
+                    item.get("product_url", ""),
+                    item.get("promo_begin"),
+                    item.get("promo_end"),
+                    captured_at,
+                )
+                for item in items
+            ]
+            conn.execute("DELETE FROM deal_run_items WHERE run_id = ?", (run_id,))
+            conn.executemany(
+                """
+                INSERT INTO deal_run_items (
+                    run_id, scan_date, product_id, code, name, full_name, gender, gender_group, season,
+                    price, origin_price, discount, label, status_label, tier, category,
+                    image_url, product_url, promo_begin, promo_end, captured_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
             conn.execute("DELETE FROM daily_deals WHERE scan_date = ?", (scan_date,))
             conn.executemany(
                 """
                 INSERT INTO daily_deals (
-                    scan_date, run_id, product_id, code, name, full_name, gender, gender_group, season,
+                    run_id, scan_date, product_id, code, name, full_name, gender, gender_group, season,
                     price, origin_price, discount, label, status_label, tier, category,
-                    image_url, product_url, promo_end, captured_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    image_url, product_url, promo_begin, promo_end, captured_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                [
-                    (
-                        scan_date,
-                        run_id,
-                        item.get("product_id", ""),
-                        item.get("code", ""),
-                        item.get("name", ""),
-                        item.get("full_name", ""),
-                        item.get("gender", ""),
-                        item.get("gender_group", ""),
-                        item.get("season", ""),
-                        item.get("price", 0),
-                        item.get("origin_price", 0),
-                        item.get("discount", 0),
-                        item.get("label", ""),
-                        item.get("status_label", ""),
-                        item.get("tier", "cautious"),
-                        item.get("category", "其他"),
-                        item.get("image_url", ""),
-                        item.get("product_url", ""),
-                        item.get("promo_end"),
-                        captured_at,
-                    )
-                    for item in items
-                ],
+                rows,
             )
             conn.commit()
         except Exception:
@@ -503,6 +599,19 @@ class Database:
         finally:
             conn.close()
 
+    def list_deal_runs(self, limit: int = 100, successful_only: bool = True) -> List[Dict[str, Any]]:
+        """按时间倒序返回扫描批次记录。"""
+        conn = self._connect()
+        try:
+            sql = "SELECT * FROM deal_runs WHERE finished_at IS NOT NULL"
+            if successful_only:
+                sql += " AND error IS NULL AND scan_date IS NOT NULL"
+            sql += " ORDER BY id DESC LIMIT ?"
+            rows = conn.execute(sql, (max(1, min(int(limit), 1000)),)).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
     def get_latest_deals(self) -> Optional[Dict[str, Any]]:
         conn = self._connect()
         try:
@@ -519,7 +628,7 @@ class Database:
             """
             SELECT scan_date, product_id, code, name, full_name, gender, gender_group, season,
                    price, origin_price, discount, label, status_label, tier, category,
-                   image_url, product_url, promo_end, captured_at
+                   image_url, product_url, promo_begin, promo_end, captured_at
             FROM daily_deals
             WHERE scan_date = ?
             ORDER BY
@@ -531,6 +640,36 @@ class Database:
         items = [dict(row) for row in rows]
         captured_at = max((int(item["captured_at"] or 0) for item in items), default=0)
         return {"scan_date": scan_date, "captured_at": captured_at or None, "items": items}
+
+    def get_deal_run_items(self, run_id: int) -> Optional[Dict[str, Any]]:
+        """读取某一次扫描保留的完整商品明细。"""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT run_id, scan_date, product_id, code, name, full_name, gender, gender_group,
+                       season, price, origin_price, discount, label, status_label, tier, category,
+                       image_url, product_url, promo_begin, promo_end, captured_at
+                FROM deal_run_items
+                WHERE run_id = ?
+                ORDER BY
+                    CASE tier WHEN 'good' THEN 0 WHEN 'needed' THEN 1 ELSE 2 END,
+                    discount ASC, price ASC, code ASC
+                """,
+                (int(run_id),),
+            ).fetchall()
+            items = [dict(row) for row in rows]
+            if not items:
+                return None
+            captured_at = max((int(item["captured_at"] or 0) for item in items), default=0)
+            return {
+                "run_id": int(run_id),
+                "scan_date": items[0].get("scan_date"),
+                "captured_at": captured_at or None,
+                "items": items,
+            }
+        finally:
+            conn.close()
 
     def get_deal_dates(self) -> List[str]:
         conn = self._connect()

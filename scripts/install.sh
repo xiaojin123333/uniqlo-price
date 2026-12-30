@@ -6,7 +6,8 @@ SERVICE_NAME="uniqlo-price.service"
 APP_USER="uqprice"
 DEFAULT_DIR="/opt/uniqlo-price"
 DEFAULT_PORT="8088"
-DEFAULT_INTERVAL="21600"
+DEFAULT_INTERVAL="14400"
+DEFAULT_REFRESH_SLOTS="00:05,04:05,08:05,12:05,16:05,20:05"
 
 INSTALL_DIR="$DEFAULT_DIR"
 PORT=""
@@ -30,12 +31,14 @@ usage() {
   --port PORT           监听端口，默认 8088
   --password PASSWORD   设置访问密码（可选；浏览器弹窗登录，用户名随意）
   --no-auth             关闭访问密码（清除已有配置）
-  --interval SECONDS    自动刷新间隔（秒），默认 21600 = 6 小时，最低 300
+  --interval SECONDS    兼容旧版：未设置 UQ_REFRESH_SLOTS 时的刷新间隔（秒），最低 300
   --dir DIR             安装目录，默认 /opt/uniqlo-price
   -h, --help            显示本帮助
 
 说明：
   * 重复运行本脚本即为更新：会保留 data/ 中的关注和价位记录，以及已有 .env 配置。
+  * 关注商品默认按北京时间固定档期刷新（00:05、04:05、08:05、12:05、16:05、20:05），
+    可通过 .env 的 UQ_REFRESH_SLOTS 修改；每天折扣主扫描 08:15，周五 08:45 追加复核。
   * 访问密码仅支持字母、数字和 @ . _ - 四种符号，长度 4～128 位。
   * 安装完成后访问：http://<你的VPS公网IP>:端口
   * 需要在云厂商安全组 / 防火墙放行对应 TCP 端口，脚本不会自动修改防火墙。
@@ -441,7 +444,9 @@ if [[ ! -f "$ENV_FILE" ]]; then
 # 优衣查价运行配置。修改后执行：systemctl restart uniqlo-price
 UQ_HOST=0.0.0.0
 UQ_PORT=8088
-UQ_REFRESH_INTERVAL=21600
+UQ_REFRESH_INTERVAL=14400
+UQ_REFRESH_SLOTS=00:05,04:05,08:05,12:05,16:05,20:05
+UQ_RETRY_DELAY=900
 # 访问密码：留空表示不启用；设置后浏览器弹窗登录，用户名随意、密码填这里的值
 UQ_ACCESS_PASSWORD=
 # 单次请求官网的超时秒数
@@ -451,6 +456,7 @@ UQ_SCHEDULER=1
 # 每日折扣力度扫描时间（北京时间），默认每天 08:15
 UQ_DEALS_HOUR=8
 UQ_DEALS_MINUTE=15
+UQ_DEALS_EXTRA_SLOTS=FRI 08:45
 # 如 VPS 访问官网需要经由代理，取消下一行注释并填写
 # UQ_PROXY=http://127.0.0.1:7890
 ENVEOF
@@ -467,8 +473,11 @@ upsert_env() {
 }
 upsert_env "UQ_PORT" "$PORT"
 upsert_env "UQ_REFRESH_INTERVAL" "$REFRESH_INTERVAL"
+grep -q '^UQ_REFRESH_SLOTS=' "$ENV_FILE" || upsert_env "UQ_REFRESH_SLOTS" "$DEFAULT_REFRESH_SLOTS"
+grep -q '^UQ_RETRY_DELAY=' "$ENV_FILE" || upsert_env "UQ_RETRY_DELAY" "900"
 grep -q '^UQ_DEALS_HOUR=' "$ENV_FILE" || upsert_env "UQ_DEALS_HOUR" "8"
 grep -q '^UQ_DEALS_MINUTE=' "$ENV_FILE" || upsert_env "UQ_DEALS_MINUTE" "15"
+grep -q '^UQ_DEALS_EXTRA_SLOTS=' "$ENV_FILE" || upsert_env "UQ_DEALS_EXTRA_SLOTS" "FRI 08:45"
 if [[ "$PASSWORD_SET" -eq 1 ]]; then
   upsert_env "UQ_ACCESS_PASSWORD" "$PASSWORD"
 fi
@@ -559,7 +568,7 @@ else
 fi
 echo "  安装目录：${INSTALL_DIR}"
 echo "  数据目录：${INSTALL_DIR}/data"
-echo "  自动刷新：每 ${REFRESH_INTERVAL} 秒（可在 .env 中修改 UQ_REFRESH_INTERVAL）"
+echo "  自动刷新：每天 ${DEFAULT_REFRESH_SLOTS}（北京时间；可在 .env 中修改 UQ_REFRESH_SLOTS）"
 echo "  查看日志：journalctl -u uniqlo-price -f"
 echo "  重启服务：systemctl restart uniqlo-price"
 echo "  卸载程序：sudo bash ${INSTALL_DIR}/scripts/uninstall.sh"

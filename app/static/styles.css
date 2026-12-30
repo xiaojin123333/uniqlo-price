@@ -2012,6 +2012,11 @@ img {
   color: var(--green);
 }
 
+.hist-change.stock {
+  color: var(--muted);
+  font-weight: 600;
+}
+
 .hist-origin {
   font-family: var(--font-num);
   color: var(--muted);
