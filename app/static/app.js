@@ -316,7 +316,10 @@
 
   async function apiFetch(path, options) {
     const opts = Object.assign({}, options || {});
-    const headers = Object.assign({ Accept: "application/json" }, opts.headers || {});
+    const headers = Object.assign(
+      { Accept: "application/json", "X-Requested-With": "uq-price" },
+      opts.headers || {}
+    );
     if (opts.body && typeof opts.body !== "string") {
       headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(opts.body);
@@ -828,13 +831,18 @@
       return;
     }
     const counts = deals.counts || {};
+    const isToday = deals.is_today !== false;
+    const title = isToday ? "今日折扣力度" : "最近一次折扣力度";
+    const freshness = isToday
+      ? ""
+      : "今日尚未扫描，以下为 " + esc(deals.scan_date || "上次") + " 的结果 · ";
     el.innerHTML =
       '<section class="home-deals" aria-label="今日折扣力度">' +
         '<div class="home-deals-head">' +
           "<div>" +
             '<p class="eyebrow">DAILY DEALS</p>' +
-            "<h2>今日折扣力度</h2>" +
-            '<p class="home-deals-sub">' + esc(dealScheduleText(status && status.deals_schedule, status && status.deals_extra_schedule)) + " · " + esc(fmtRelative(deals.captured_at)) + "更新 · 共 " + fmtCount(deals.total) + " 款折扣商品</p>" +
+            "<h2>" + esc(title) + "</h2>" +
+            '<p class="home-deals-sub">' + freshness + esc(dealScheduleText(status && status.deals_schedule, status && status.deals_extra_schedule)) + " · " + esc(fmtRelative(deals.captured_at)) + "更新 · 共 " + fmtCount(deals.total) + " 款折扣商品</p>" +
           "</div>" +
           '<a class="btn btn-outline btn-sm" href="#/deals">查看全部 →</a>' +
         "</div>" +
@@ -901,7 +909,11 @@
       return;
     }
     const counts = d.counts || {};
+    const staleToday = d.is_today === false
+      ? '<div class="alert alert-warn">' + icon("alert") + "<span>今天（" + esc(d.today || "") + "）的自动扫描还没完成，下面显示的是 " + esc(d.scan_date || "最近一次") + " 的最近结果，价格可能已经变化。</span></div>"
+      : "";
     area.innerHTML =
+      staleToday +
       '<div class="deals-toolbar">' +
         '<div class="deals-meta"><span class="live-dot"></span>' + esc(dealScheduleText(d.schedule, d.extra_schedule)) + " · 本次扫描于 " + esc(fmtDateTime(d.captured_at)) + " · 共 <strong>" + fmtCount(d.total) + "</strong> 款折扣商品</div>" +
         '<button class="btn btn-soft btn-sm" type="button" data-action="refresh-deals" id="refreshDealsBtn">' + icon("refresh") + '<span class="refresh-label">重新扫描</span></button>' +

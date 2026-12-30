@@ -21,6 +21,9 @@ from .db import Database
 logger = logging.getLogger(__name__)
 
 TIER_LABELS = {"good": "好价购买", "needed": "按需购买", "cautious": "谨慎购买"}
+# 公开 data 分支只保留最近 N 次成功扫描的逐次明细，避免仓库无限膨胀；
+# 本地 SQLite 仍保留全部批次，按日归档 archive/ 也继续永久保留。
+RUN_HISTORY_LIMIT = 30
 PUBLIC_ITEM_FIELDS = (
     "product_id",
     "code",
@@ -50,7 +53,7 @@ DATA_README = """# uniqlo-price 折扣数据归档
 
 - `latest.json`：最新一天的完整快照（当天最后一次成功扫描）
 - `archive/YYYY-MM-DD.json`：按天归档，保留当天最后一次成功扫描
-- `runs/<run_id>.json`：每一次成功扫描的完整明细，追加保留（包括同一天的多次扫描）
+- `runs/<run_id>.json`：最近 30 次成功扫描的完整明细（包括同一天的多次扫描），更早的逐次明细会自动清理
 - `summary.json`：历史日期、扫描次数和档位汇总
 
 ## 分档规则
@@ -165,11 +168,11 @@ def export_snapshots(db: Database, target_dir: Path, schedule: str) -> Dict[str,
     if not summary_dates:
         raise RuntimeError("数据库里没有可导出的折扣商品")
     _write_if_changed(target_dir / "latest.json", latest_text)
-    # 每一次成功扫描单独留一份，同一天手动重新扫描不会覆盖之前的明细。
+    # 最近 RUN_HISTORY_LIMIT 次成功扫描单独留一份，同一天手动重新扫描不会覆盖之前的明细。
     runs_dir = target_dir / "runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
     run_entries: List[Dict[str, Any]] = []
-    for run in db.list_deal_runs(limit=1000, successful_only=True):
+    for run in db.list_deal_runs(limit=RUN_HISTORY_LIMIT, successful_only=True):
         run_id = int(run["id"])
         run_data = db.get_deal_run_items(run_id)
         if not run_data or not run_data.get("items"):
@@ -195,6 +198,10 @@ def export_snapshots(db: Database, target_dir: Path, schedule: str) -> Dict[str,
                 "total": snapshot["total"],
             }
         )
+    keep_files = {str(entry["run_id"]) + ".json" for entry in run_entries}
+    for old_file in runs_dir.glob("*.json"):
+        if old_file.name not in keep_files:
+            old_file.unlink()
     summary = {
         "schema_version": 2,
         "timezone": "Asia/Shanghai",
@@ -203,6 +210,7 @@ def export_snapshots(db: Database, target_dir: Path, schedule: str) -> Dict[str,
         "snapshot_count": len(summary_dates),
         "dates": list(reversed(summary_dates)),
         "run_count": len(run_entries),
+        "runs_retained_limit": RUN_HISTORY_LIMIT,
         "runs": run_entries,
     }
     _write_if_changed(

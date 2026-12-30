@@ -64,6 +64,10 @@ case "$INSTALL_DIR" in
   *) INSTALL_DIR="$(pwd)/$INSTALL_DIR" ;;
 esac
 INSTALL_DIR="$(printf '%s' "$INSTALL_DIR" | sed 's:/*$::')"
+# 解析 .. 和符号链接，避免用 /opt/uniqlo-price/.. 之类的路径绕过保护。
+if command -v realpath >/dev/null 2>&1; then
+  INSTALL_DIR="$(realpath -m -- "$INSTALL_DIR")"
+fi
 if [[ -z "$INSTALL_DIR" || "$INSTALL_DIR" == "/" || "$INSTALL_DIR" == "/usr" || "$INSTALL_DIR" == "/opt" || "$INSTALL_DIR" == "/etc" || "$INSTALL_DIR" == "/var" || "$INSTALL_DIR" == "/home" || "$INSTALL_DIR" == "/root" || "$INSTALL_DIR" == "/bin" || "$INSTALL_DIR" == "/sbin" || "$INSTALL_DIR" == "/tmp" || "$INSTALL_DIR" == "/var/www" ]]; then
   die "安装目录过于宽泛或无效，拒绝删除：$INSTALL_DIR"
 fi
@@ -83,7 +87,10 @@ log "已移除系统服务 ${UNIT_FILE}"
 
 if [[ "$PURGE" -eq 1 ]]; then
   if [[ -d "$INSTALL_DIR" ]]; then
-    rm -rf "$INSTALL_DIR"
+    if [[ ! -f "$INSTALL_DIR/app/uniqlo.py" && ! -f "$INSTALL_DIR/data/uqprice.db" && ! -f "$INSTALL_DIR/scripts/uninstall.sh" ]]; then
+      die "目录里没有找到优衣查价的程序或数据，拒绝 --purge 删除：$INSTALL_DIR"
+    fi
+    rm -rf -- "$INSTALL_DIR"
     log "已删除安装目录：${INSTALL_DIR}"
   else
     warn "安装目录不存在，无需删除：${INSTALL_DIR}"

@@ -5,13 +5,15 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import math
 import secrets
+import time
 from contextlib import asynccontextmanager
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
@@ -21,6 +23,9 @@ from .service import PriceService, deals_scheduler_loop, scheduler_loop
 from .uniqlo import ProductNotFound, UniqloClient, UpstreamError
 
 logger = logging.getLogger(__name__)
+CSRF_HEADER = "x-requested-with"
+CSRF_VALUE = "uq-price"
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 def create_app(settings: Optional[Settings] = None, upstream: Optional[UniqloClient] = None) -> FastAPI:
@@ -87,6 +92,19 @@ def create_app(settings: Optional[Settings] = None, upstream: Optional[UniqloCli
                     headers={"WWW-Authenticate": 'Basic realm="UQ Price", charset="UTF-8"'},
                 )
 
+        # 修改类接口必须带前端加的自定义请求头。跨站表单无法设置自定义头，
+        # 跨站 fetch 也会先触发预检，而本服务不开放 CORS，从而挡住 CSRF。
+        if request.method in UNSAFE_METHODS and request.url.path.startswith("/api/"):
+            origin = request.headers.get("origin", "")
+            host = request.headers.get("host", "")
+            origin_host = origin.split("://", 1)[-1].lower() if "://" in origin else ""
+            same_origin = bool(origin_host and host and origin_host == host.lower())
+            if request.headers.get(CSRF_HEADER) != CSRF_VALUE and not same_origin:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "请求校验失败，请刷新页面后重试"},
+                )
+
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
@@ -104,6 +122,20 @@ def create_app(settings: Optional[Settings] = None, upstream: Optional[UniqloCli
 
     def service_of(request: Request) -> PriceService:
         return request.app.state.service
+
+    manual_actions: dict = {}
+
+    def trigger_cooldown(action: str, seconds: float) -> int:
+        """个人自用站的简单冷却：同一手动操作在冷却期内只允许一次。"""
+        now = time.monotonic()
+        if seconds > 0:
+            last = manual_actions.get(action)
+            if last is not None:
+                remaining = seconds - (now - last)
+                if remaining > 0:
+                    return max(1, math.ceil(remaining))
+        manual_actions[action] = now
+        return 0
 
     @app.get("/api/health")
     async def health() -> dict:
@@ -127,6 +159,13 @@ def create_app(settings: Optional[Settings] = None, upstream: Optional[UniqloCli
 
     @app.post("/api/deals/refresh")
     async def refresh_deals(request: Request) -> dict:
+        wait = trigger_cooldown("deals", settings.deals_refresh_cooldown)
+        if wait:
+            raise HTTPException(
+                status_code=429,
+                detail=f"刚刚已经扫描过，请 {wait} 秒后再试",
+                headers={"Retry-After": str(wait)},
+            )
         try:
             return await service_of(request).scan_deals(trigger="manual")
         except UpstreamError as exc:
@@ -162,6 +201,13 @@ def create_app(settings: Optional[Settings] = None, upstream: Optional[UniqloCli
 
     @app.post("/api/watchlist/refresh")
     async def refresh_watchlist(request: Request) -> dict:
+        wait = trigger_cooldown("watchlist", settings.watchlist_refresh_cooldown)
+        if wait:
+            raise HTTPException(
+                status_code=429,
+                detail=f"刚刚已经刷新过，请 {wait} 秒后再试",
+                headers={"Retry-After": str(wait)},
+            )
         try:
             return await service_of(request).refresh_watchlist(trigger="manual")
         except Exception:

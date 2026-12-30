@@ -10,6 +10,7 @@ from app.uniqlo import ProductNotFound, UpstreamError
 from tests.helpers import detail_payload, search_fixture
 
 VALID_IMAGE = "https://www.uniqlo.cn/hmall/test/u0000000073852/main/first/561/1.jpg"
+API_HEADERS = {"X-Requested-With": "uq-price"}
 
 
 class FakeUpstream:
@@ -45,6 +46,8 @@ def make_settings(tmp_path, **overrides):
         base_dir=BASE_DIR,
         data_dir=tmp_path / "data",
         scheduler_enabled=False,
+        watchlist_refresh_cooldown=0,
+        deals_refresh_cooldown=0,
     )
     base.update(overrides)
     return Settings(**base)
@@ -96,7 +99,7 @@ def test_full_api_flow_with_mock_upstream(tmp_path):
         assert "没有找到" in missing.json()["detail"]
 
         # 关注：服务端重新抓一次最新详情，然后加入关注清单
-        res = client.post("/api/watchlist/u0000000074907")
+        res = client.post("/api/watchlist/u0000000074907", headers=API_HEADERS)
         assert res.status_code == 200
         assert res.json() == {"following": True, "product_id": "u0000000074907", "following_count": 1}
         # 1 次首次详情 + 1 次不存在商品查询 + 1 次关注时刷新
@@ -125,7 +128,7 @@ def test_full_api_flow_with_mock_upstream(tmp_path):
         assert status["last_refresh"] is None
 
         # 手动刷新全部关注
-        res = client.post("/api/watchlist/refresh")
+        res = client.post("/api/watchlist/refresh", headers=API_HEADERS)
         assert res.status_code == 200
         result = res.json()
         assert result["total"] == 1
@@ -176,7 +179,7 @@ def test_full_api_flow_with_mock_upstream(tmp_path):
             assert bad_res.status_code == 404
 
         # 取消关注：历史价位记录保留
-        res = client.delete("/api/watchlist/u0000000074907")
+        res = client.delete("/api/watchlist/u0000000074907", headers=API_HEADERS)
         assert res.status_code == 200
         assert res.json()["following"] is False
         assert res.json()["following_count"] == 0
@@ -218,3 +221,30 @@ def test_security_headers_and_cache_headers(tmp_path):
         index = client.get("/")
         assert index.status_code == 200
         assert "优衣查价" in index.text
+
+
+def test_mutating_api_requires_csrf_header_and_manual_cooldown(tmp_path):
+    fake = FakeUpstream()
+    app = create_app(make_settings(tmp_path, watchlist_refresh_cooldown=60), upstream=fake)
+    with TestClient(app) as client:
+        # 普通跨站表单/脚本不带自定义头，也不能伪造同源 Origin。
+        bare = client.post("/api/watchlist/refresh")
+        assert bare.status_code == 403
+        assert "请求校验失败" in bare.json()["detail"]
+        cross_site = client.post(
+            "/api/watchlist/refresh", headers={"Origin": "http://evil.example"}
+        )
+        assert cross_site.status_code == 403
+        # 正常前端带 X-Requested-With 请求头可以执行。
+        ok = client.post("/api/watchlist/refresh", headers=API_HEADERS)
+        assert ok.status_code == 200
+        assert ok.json()["trigger"] == "manual"
+        # 冷却期内连点或脚本重复调用被挡住，并告诉客户端多久后可重试。
+        again = client.post("/api/watchlist/refresh", headers=API_HEADERS)
+        assert again.status_code == 429
+        assert "秒后再试" in again.json()["detail"]
+        assert int(again.headers["retry-after"]) >= 1
+        # 被挡住的请求没有触发新的刷新任务。
+        status = client.get("/api/status").json()
+        assert status["last_refresh"]["trigger"] == "manual"
+        assert status["last_refresh"]["total"] == 0

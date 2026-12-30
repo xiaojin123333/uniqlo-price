@@ -64,6 +64,12 @@ CREATE TABLE IF NOT EXISTS refresh_runs (
     error TEXT
 );
 
+-- 关注商品刷新失败后的待重试队列（落库，服务重启也不丢）。
+CREATE TABLE IF NOT EXISTS refresh_retries (
+    product_id TEXT PRIMARY KEY,
+    due_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS deal_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     trigger TEXT NOT NULL DEFAULT 'auto',
@@ -392,21 +398,22 @@ class Database:
         finally:
             conn.close()
 
-    def get_snapshots(self, product_id: str, limit: int = 2000) -> List[Dict[str, Any]]:
+    def get_snapshots(self, product_id: str, limit: Optional[int] = None) -> List[Dict[str, Any]]:
         conn = self._connect()
         try:
-            rows = conn.execute(
-                """
-                SELECT * FROM (
-                    SELECT id, product_id, captured_at, price, origin_price, label, status_label,
-                           available_skus, total_skus, stock_total, in_stock,
-                           promo_begin, promo_end, changed_fields
-                    FROM snapshots WHERE product_id = ?
-                    ORDER BY captured_at DESC, id DESC LIMIT ?
-                ) ORDER BY captured_at ASC, id ASC
-                """,
-                (product_id, limit),
-            ).fetchall()
+            sql = """
+                SELECT id, product_id, captured_at, price, origin_price, label, status_label,
+                       available_skus, total_skus, stock_total, in_stock,
+                       promo_begin, promo_end, changed_fields
+                FROM snapshots WHERE product_id = ?
+                ORDER BY captured_at ASC, id ASC
+            """
+            params: tuple = (product_id,)
+            if limit is not None and int(limit) > 0:
+                # 仍支持调用方显式只要最近 N 条，但默认返回完整历史，不再静默截断。
+                sql = "SELECT * FROM (" + sql.replace(" ORDER BY captured_at ASC, id ASC", " ORDER BY captured_at DESC, id DESC LIMIT ?") + ") ORDER BY captured_at ASC, id ASC"
+                params = (product_id, int(limit))
+            rows = conn.execute(sql, params).fetchall()
             return [dict(row) for row in rows]
         finally:
             conn.close()
@@ -464,6 +471,46 @@ class Database:
             sql += " ORDER BY finished_at DESC, id DESC LIMIT 1"
             row = conn.execute(sql, params).fetchone()
             return dict(row) if row else None
+        finally:
+            conn.close()
+
+    def set_refresh_retry(self, product_id: str, due_at: int) -> None:
+        conn = self._connect()
+        try:
+            conn.execute(
+                """
+                INSERT INTO refresh_retries (product_id, due_at) VALUES (?, ?)
+                ON CONFLICT(product_id) DO UPDATE SET due_at = excluded.due_at
+                """,
+                (product_id, int(due_at)),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def clear_refresh_retry(self, product_id: str) -> None:
+        conn = self._connect()
+        try:
+            conn.execute("DELETE FROM refresh_retries WHERE product_id = ?", (product_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def list_refresh_retries(self) -> List[Dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT product_id, due_at FROM refresh_retries ORDER BY due_at ASC, product_id ASC"
+            ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
+    def count_refresh_retries(self) -> int:
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT COUNT(*) AS n FROM refresh_retries").fetchone()
+            return int(row["n"]) if row else 0
         finally:
             conn.close()
 

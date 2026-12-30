@@ -136,6 +136,9 @@ class Settings:
     refresh_interval: int = 14400
     refresh_slots: Tuple[str, ...] = DEFAULT_REFRESH_SLOTS
     retry_delay: int = 900
+    # 手动刷新冷却（秒）：个人自用，防止连点或脚本误触发频繁抓取；不影响定时任务。
+    watchlist_refresh_cooldown: float = 15.0
+    deals_refresh_cooldown: float = 60.0
     deals_interval: int = 86400
     deals_hour: int = 8
     deals_minute: int = 15

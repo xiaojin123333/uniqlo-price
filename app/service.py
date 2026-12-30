@@ -9,6 +9,7 @@ import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .config import (
@@ -40,6 +41,11 @@ DEAL_GOOD_MAX = 0.50   # ≤5折：好价购买
 DEAL_NEEDED_MAX = 0.70  # 5～7折：按需购买；>7折：谨慎购买
 DEAL_TIER_LABELS = {"good": "好价购买", "needed": "按需购买", "cautious": "谨慎购买"}
 DEAL_GENDER_ORDER = ("女装", "男装", "童装", "婴幼儿")
+# 官网折扣列表若异常缩水超过一半，视为上游返回不完整，保留上一次完整结果。
+DEAL_MIN_COUNT_RATIO = 0.5
+# 商品图本地缓存上限：超过 200MB 时清理最久未使用的图片，直到降到约 150MB。
+IMAGE_CACHE_MAX_BYTES = 200 * 1024 * 1024
+IMAGE_CACHE_TARGET_BYTES = 150 * 1024 * 1024
 
 # 按商品名称关键词归到具体品类，优先匹配更明确的品类；官网没有返回统一的单品类名称。
 DEAL_CATEGORY_RULES = (
@@ -256,6 +262,39 @@ def compute_price_stats(snapshots: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def prune_image_cache(
+    cache_dir,
+    max_bytes: int = IMAGE_CACHE_MAX_BYTES,
+    target_bytes: int = IMAGE_CACHE_TARGET_BYTES,
+) -> int:
+    """按最后使用时间清理最旧的商品图缓存，返回删除的文件数。"""
+    directory = Path(cache_dir)
+    if not directory.is_dir():
+        return 0
+    entries = []
+    total = 0
+    for path in directory.glob("*.img"):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        entries.append((stat.st_mtime_ns, stat.st_size, path))
+        total += stat.st_size
+    if total <= max_bytes:
+        return 0
+    removed = 0
+    for _, size, path in sorted(entries, key=lambda item: item[0]):
+        if total <= target_bytes:
+            break
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        total -= size
+        removed += 1
+    return removed
+
+
 class PriceService:
     def __init__(self, settings: Settings, db: Database, upstream: UniqloClient):
         self.settings = settings
@@ -266,9 +305,6 @@ class PriceService:
         self._refresh_lock = asyncio.Lock()
         self._deals_lock = asyncio.Lock()
         self._github_sync_lock = asyncio.Lock()
-        # 本轮刷新失败的商品 -> {"due_at": 下次重试时间, "attempts": 已重试次数}
-        # 只在进程内排队：服务重启后由下一个固定档期兜底。
-        self._retry_queue: Dict[str, Dict[str, int]] = {}
         self.github_sync = GitHubDataSync(settings, db)
         self.github_sync_status: Dict[str, Any] = {
             "enabled": self.github_sync.enabled,
@@ -403,7 +439,7 @@ class PriceService:
 
     def unfollow(self, product_id: str) -> Dict[str, Any]:
         self.db.set_following(product_id, False, int(time.time()))
-        self._retry_queue.pop(product_id, None)
+        self.db.clear_refresh_retry(product_id)
         return {
             "following": False,
             "product_id": product_id,
@@ -474,9 +510,10 @@ class PriceService:
 
     @property
     def next_retry_at(self) -> Optional[int]:
-        if not self._retry_queue:
+        rows = self.db.list_refresh_retries()
+        if not rows:
             return None
-        return min(int(item.get("due_at") or 0) for item in self._retry_queue.values())
+        return min(int(item.get("due_at") or 0) for item in rows)
 
     def status(self) -> Dict[str, Any]:
         watchlist = self.watchlist()
@@ -490,10 +527,12 @@ class PriceService:
         )
         last_refresh = self.db.get_last_refresh()
         last_deal_run = self.db.get_last_deal_run(successful_only=True)
+        today = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
         deals_summary = None
         if last_deal_run and last_deal_run.get("scan_date"):
             deals_summary = {
                 "scan_date": last_deal_run["scan_date"],
+                "is_today": last_deal_run["scan_date"] == today,
                 "captured_at": last_deal_run.get("finished_at"),
                 "total": int(last_deal_run.get("saved") or 0),
                 "counts": {
@@ -516,7 +555,7 @@ class PriceService:
             "scheduler_enabled": self.settings.scheduler_enabled,
             "next_refresh_at": self.next_refresh_at,
             "next_retry_at": self.next_retry_at,
-            "pending_retries": len(self._retry_queue),
+            "pending_retries": self.db.count_refresh_retries(),
             "deals_interval": self.settings.deals_interval,
             "deals_schedule": f"{self.settings.deals_hour:02d}:{self.settings.deals_minute:02d}",
             "deals_extra_schedule": list(
@@ -609,6 +648,10 @@ class PriceService:
                 items = list(by_id.values())
                 if not items:
                     raise UpstreamError("官网当前没有返回可用的折扣商品")
+                previous = self.db.get_latest_deals()
+                previous_count = len(previous.get("items") or []) if previous else 0
+                if previous_count and len(items) < previous_count * DEAL_MIN_COUNT_RATIO:
+                    raise UpstreamError("官网返回的折扣商品数量异常减少，已保留上一次完整结果")
                 good_count = sum(1 for item in items if item["tier"] == "good")
                 needed_count = sum(1 for item in items if item["tier"] == "needed")
                 cautious_count = sum(1 for item in items if item["tier"] == "cautious")
@@ -680,8 +723,11 @@ class PriceService:
             counts["cautious"] = sum(1 for item in items if item["tier"] == "cautious")
         last_run = self.db.get_last_deal_run()
         recent_runs = self.db.list_deal_runs(limit=20, successful_only=True)
+        today = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
         return {
             "scan_date": latest["scan_date"] if latest else None,
+            "today": today,
+            "is_today": bool(latest and latest["scan_date"] == today),
             "captured_at": latest["captured_at"] if latest else None,
             "total": len(items),
             "counts": counts,
@@ -713,6 +759,10 @@ class PriceService:
                 cached = cache_file.read_bytes()
                 cached_type = sniff_image_type(cached)
                 if cached_type:
+                    try:
+                        os.utime(cache_file, None)
+                    except OSError:
+                        pass
                     return cached, cached_type
             except OSError:
                 pass
@@ -721,6 +771,7 @@ class PriceService:
             tmp_file = cache_file.with_name(cache_file.name + "." + str(os.getpid()) + ".tmp")
             tmp_file.write_bytes(data)
             os.replace(tmp_file, cache_file)
+            prune_image_cache(cache_dir)
         except OSError:
             logger.warning("写入商品图缓存失败：%s", normalized)
         return data, media_type
@@ -731,20 +782,21 @@ class PriceService:
             all_rows = self.db.list_following()
             row_by_id = {row["product_id"]: row for row in all_rows}
             # 已取消关注的商品不再保留重试任务。
-            for product_id in list(self._retry_queue):
-                if product_id not in row_by_id:
-                    self._retry_queue.pop(product_id, None)
+            pending_retries = self.db.list_refresh_retries()
+            for pending in pending_retries:
+                if pending["product_id"] not in row_by_id:
+                    self.db.clear_refresh_retry(pending["product_id"])
             if trigger == "retry":
                 # 只重试已经到期的失败商品；每个失败结果只自动重试一次。
                 due_ids = {
-                    product_id
-                    for product_id, info in self._retry_queue.items()
-                    if int(info.get("due_at") or 0) <= started_at
+                    item["product_id"]
+                    for item in pending_retries
+                    if int(item.get("due_at") or 0) <= started_at
                 }
                 rows = [row for row in all_rows if row["product_id"] in due_ids]
                 # 取出本次重试任务：成功或再次失败都不会自动重排，避免断网时反复请求。
                 for product_id in due_ids:
-                    self._retry_queue.pop(product_id, None)
+                    self.db.clear_refresh_retry(product_id)
             else:
                 rows = all_rows
             total = len(rows)
@@ -772,7 +824,7 @@ class PriceService:
                 for row, result in zip(rows, results):
                     if result.get("ok"):
                         succeeded += 1
-                        self._retry_queue.pop(row["product_id"], None)
+                        self.db.clear_refresh_retry(row["product_id"])
                     else:
                         failed += 1
                         errors.append(
@@ -798,10 +850,7 @@ class PriceService:
             retry_delay = max(60, int(getattr(self.settings, "retry_delay", 900)))
             if trigger != "retry":
                 for item in errors:
-                    self._retry_queue[item["product_id"]] = {
-                        "due_at": finished_at + retry_delay,
-                        "attempts": 0,
-                    }
+                    self.db.set_refresh_retry(item["product_id"], finished_at + retry_delay)
             # 定时循环会按固定档期覆盖此值；这里先给出便于接口读取的预期时间。
             self.next_refresh_at = next_refresh_slot_after(
                 finished_at, getattr(self.settings, "refresh_slots", DEFAULT_REFRESH_SLOTS)
@@ -815,7 +864,7 @@ class PriceService:
                 "started_at": started_at,
                 "finished_at": finished_at,
                 "errors": errors,
-                "retry_scheduled": len(self._retry_queue),
+                "retry_scheduled": self.db.count_refresh_retries(),
             }
 
 
@@ -836,7 +885,8 @@ async def scheduler_loop(service: PriceService) -> None:
             now = int(time.time())
             last_auto = service.db.get_last_refresh(trigger="auto")
             last_auto_at = 0
-            if last_auto:
+            # 被停服务打断（cancelled）的自动刷新不算完成，重启后会补跑当前档期。
+            if last_auto and str(last_auto.get("error") or "") != "cancelled":
                 last_auto_at = int(last_auto.get("started_at") or last_auto.get("finished_at") or 0)
             latest_due = latest_refresh_slot_at_or_before(now, slots)
             if last_auto_at < latest_due:

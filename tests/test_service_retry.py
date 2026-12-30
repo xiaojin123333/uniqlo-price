@@ -61,24 +61,29 @@ def test_failed_watchlist_item_retries_once_after_delay(tmp_path, monkeypatch):
         # 跟随固定档期而不是从完成时间累加。
         assert service.next_refresh_at == next_refresh_slot_after(20000, service.settings.refresh_slots)
 
+        # 模拟进程重启：待重试队列落在数据库里，新实例仍知道要重试谁。
+        restarted = PriceService(service.settings, service.db, upstream)
+        assert restarted.next_retry_at == 20900
+        assert restarted.status()["pending_retries"] == 1
+
         # 还没到 15 分钟：重试任务不执行，也不清掉待重试项。
         upstream.failing = set()
         upstream.calls.clear()
-        early = await service.refresh_watchlist(trigger="retry")
+        early = await restarted.refresh_watchlist(trigger="retry")
         assert early["total"] == 0
         assert upstream.calls == []
-        assert service.next_retry_at == 20900
+        assert restarted.next_retry_at == 20900
 
         # 到期后只重试上次失败的那一件。
         clock["now"] = 20901.0
-        retried = await service.refresh_watchlist(trigger="retry")
+        retried = await restarted.refresh_watchlist(trigger="retry")
         assert retried["trigger"] == "retry"
         assert retried["total"] == 1
         assert retried["succeeded"] == 1
         assert retried["failed"] == 0
         assert upstream.calls == [P2]
-        assert service.next_retry_at is None
-        assert service.status()["pending_retries"] == 0
+        assert restarted.next_retry_at is None
+        assert restarted.status()["pending_retries"] == 0
 
     asyncio.run(scenario())
 

@@ -168,3 +168,70 @@ def test_github_data_sync_creates_branch_and_keeps_history(tmp_path):
         cwd=str(remote),
     )
     assert main_remote.returncode != 0
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="需要本机安装 git 才能测试数据分支同步")
+def test_github_run_history_keeps_only_recent_limit(tmp_path, monkeypatch):
+    import app.github_sync as github_sync_module
+
+    monkeypatch.setattr(github_sync_module, "RUN_HISTORY_LIMIT", 2)
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", str(remote)], check=True, capture_output=True)
+    data_dir = tmp_path / "data"
+    db = Database(data_dir / "uqprice.db")
+    db.init_schema()
+    settings = Settings(
+        base_dir=BASE_DIR,
+        data_dir=data_dir,
+        scheduler_enabled=False,
+        github_sync=True,
+        github_repo_url=str(remote),
+        github_branch="data",
+        github_sync_dir=str(data_dir / "github-sync"),
+    )
+    sync = GitHubDataSync(settings, db)
+
+    def add_run(index, captured_at):
+        item = deal_item(
+            "u000000000000%d" % index,
+            "50000%d" % index,
+            "测试商品%d" % index,
+            199.0,
+            399.0,
+            "good",
+            "女装",
+            "外套",
+            "concessional_rate",
+        )
+        run_id = db.create_deal_run("auto", captured_at)
+        db.replace_daily_deals("2026-12-30", [item], run_id, captured_at)
+        db.finish_deal_run(run_id, captured_at, 1, 1, 1, 0, 0, scan_date="2026-12-30")
+        return run_id
+
+    first_run = add_run(1, 1798622200)
+    first = sync.sync()
+    assert first["run_count"] == 1
+    second_run = add_run(2, 1798622300)
+    third_run = add_run(3, 1798622400)
+    third = sync.sync()
+    assert third["run_count"] == 2
+
+    check = tmp_path / "check-clone"
+    subprocess.run(
+        ["git", "clone", "--quiet", "--branch", "data", str(remote), str(check)],
+        check=True,
+        capture_output=True,
+    )
+    # 公开分支只保留最近 2 次，之前已推送的旧文件也会被清理；本地数据库仍保留全部 3 次。
+    assert sorted(path.name for path in (check / "runs").glob("*.json")) == [
+        "%s.json" % second_run,
+        "%s.json" % third_run,
+    ]
+    summary = json.loads((check / "summary.json").read_text(encoding="utf-8"))
+    assert summary["run_count"] == 2
+    assert summary["runs_retained_limit"] == 2
+    assert [entry["run_id"] for entry in summary["runs"]] == [third_run, second_run]
+    assert first_run not in [entry["run_id"] for entry in summary["runs"]]
+    assert len(db.list_deal_runs(limit=100)) == 3
+    # 按日归档仍然保留。
+    assert (check / "archive" / "2026-12-30.json").is_file()

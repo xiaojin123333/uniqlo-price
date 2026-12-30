@@ -14,6 +14,8 @@ from app.service import (
     next_deal_target_after,
 )
 
+API_HEADERS = {"X-Requested-With": "uq-price"}
+
 
 def raw_item(product_id, code, name, price, origin, label="concessional_rate", gender="男装"):
     return {
@@ -137,8 +139,16 @@ class FakeDealUpstream:
         self.closed = True
 
 
-def make_settings(tmp_path):
-    return Settings(base_dir=BASE_DIR, data_dir=tmp_path / "data", scheduler_enabled=False)
+def make_settings(tmp_path, **overrides):
+    options = dict(
+        base_dir=BASE_DIR,
+        data_dir=tmp_path / "data",
+        scheduler_enabled=False,
+        deals_refresh_cooldown=0,
+        watchlist_refresh_cooldown=0,
+    )
+    options.update(overrides)
+    return Settings(**options)
 
 
 def test_deals_api_scan_tiers_dedupe_and_idempotency(tmp_path):
@@ -152,7 +162,7 @@ def test_deals_api_scan_tiers_dedupe_and_idempotency(tmp_path):
         assert empty.json()["items"] == []
 
         # 第一次手动扫描
-        res = client.post("/api/deals/refresh")
+        res = client.post("/api/deals/refresh", headers=API_HEADERS)
         assert res.status_code == 200
         scan = res.json()
         assert scan["total"] == 3
@@ -188,6 +198,7 @@ def test_deals_api_scan_tiers_dedupe_and_idempotency(tmp_path):
         status = client.get("/api/status").json()
         assert status["deals"] == {
             "scan_date": data["scan_date"],
+            "is_today": True,
             "captured_at": data["captured_at"],
             "total": 3,
             "counts": {"good": 1, "needed": 1, "cautious": 1},
@@ -196,12 +207,14 @@ def test_deals_api_scan_tiers_dedupe_and_idempotency(tmp_path):
         assert status["deals_schedule"] == "08:15"
         assert data["schedule"] == "08:15"
         assert data["extra_schedule"] == ["周五 08:45"]
+        assert data["is_today"] is True
+        assert data["today"] == data["scan_date"]
         assert status["next_deals_at"] is not None
         assert status["deals_extra_schedule"] == ["周五 08:45"]
         assert status["next_deals_at"] == next_deal_target_after(data["captured_at"], make_settings(tmp_path))
 
         # 同一天再次扫描：整天替换，不产生重复行
-        res2 = client.post("/api/deals/refresh")
+        res2 = client.post("/api/deals/refresh", headers=API_HEADERS)
         assert res2.status_code == 200
         assert res2.json()["total"] == 3
         data2 = client.get("/api/deals").json()
@@ -217,7 +230,7 @@ def test_deals_api_scan_tiers_dedupe_and_idempotency(tmp_path):
             assert len(saved["items"]) == 3
         assert "promo_begin" in data2["items"][0]
         # 关注状态会同步到折扣列表
-        client.post("/api/watchlist/u0000000000001")
+        client.post("/api/watchlist/u0000000000001", headers=API_HEADERS)
         data3 = client.get("/api/deals").json()
         assert data3["items"][0]["followed"] is True
     assert fake.closed is True
@@ -227,7 +240,7 @@ def test_deals_refresh_failure_keeps_previous_scan(tmp_path):
     fake = FakeDealUpstream()
     app = create_app(make_settings(tmp_path), upstream=fake)
     with TestClient(app) as client:
-        assert client.post("/api/deals/refresh").status_code == 200
+        assert client.post("/api/deals/refresh", headers=API_HEADERS).status_code == 200
         first = client.get("/api/deals").json()
         assert first["total"] == 3
 
@@ -236,7 +249,7 @@ def test_deals_refresh_failure_keeps_previous_scan(tmp_path):
             raise UpstreamError("官网暂时不可达（模拟）")
 
         fake.search_by_identity = broken
-        res = client.post("/api/deals/refresh")
+        res = client.post("/api/deals/refresh", headers=API_HEADERS)
         assert res.status_code == 502
         assert "模拟" in res.json()["detail"]
         # 扫描失败不能清掉上一次成功的数据
@@ -244,3 +257,42 @@ def test_deals_refresh_failure_keeps_previous_scan(tmp_path):
         assert still["total"] == 3
         assert still["scan_date"] == first["scan_date"]
         assert still["last_run"]["error"].startswith("官网暂时不可达")
+
+
+def test_deals_refresh_rejects_abnormally_small_result(tmp_path):
+    fake = FakeDealUpstream()
+    app = create_app(make_settings(tmp_path), upstream=fake)
+    with TestClient(app) as client:
+        first = client.post("/api/deals/refresh", headers=API_HEADERS)
+        assert first.status_code == 200
+        before = client.get("/api/deals").json()
+        assert before["total"] == 3
+
+        # 模拟官网接口异常只返回 1 款（不足上次 3 款的 50%）：不能覆盖完整数据。
+        fake.needed["minPrice"] = 399
+        fake.cautious["minPrice"] = 399
+        res = client.post("/api/deals/refresh", headers=API_HEADERS)
+        assert res.status_code == 502
+        assert "数量异常" in res.json()["detail"]
+        still = client.get("/api/deals").json()
+        assert still["total"] == 3
+        assert still["captured_at"] == before["captured_at"]
+        assert "数量异常" in still["last_run"]["error"]
+        # 被拒绝的那次扫描不会留下“成功扫描”明细。
+        assert len(still["recent_runs"]) == 1
+
+
+def test_deals_manual_refresh_cooldown(tmp_path):
+    fake = FakeDealUpstream()
+    app = create_app(make_settings(tmp_path, deals_refresh_cooldown=60), upstream=fake)
+    with TestClient(app) as client:
+        assert client.post("/api/deals/refresh").status_code == 403
+        first = client.post("/api/deals/refresh", headers=API_HEADERS)
+        assert first.status_code == 200
+        second = client.post("/api/deals/refresh", headers=API_HEADERS)
+        assert second.status_code == 429
+        assert "秒后再试" in second.json()["detail"]
+        assert int(second.headers["retry-after"]) >= 1
+        data = client.get("/api/deals").json()
+        assert len(data["recent_runs"]) == 1
+        assert data["total"] == 3
