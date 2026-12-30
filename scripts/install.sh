@@ -29,7 +29,7 @@ usage() {
 
 选项：
   --port PORT           监听端口，默认 8088
-  --password PASSWORD   设置访问密码（可选；浏览器弹窗登录，用户名随意）
+  --password PASSWORD   设置访问密码（可选；打开网站后只输入密码，无需用户名）
   --no-auth             关闭访问密码（清除已有配置）
   --interval SECONDS    兼容旧版：未设置 UQ_REFRESH_SLOTS 时的刷新间隔（秒），最低 300
   --dir DIR             安装目录，默认 /opt/uniqlo-price
@@ -447,7 +447,7 @@ UQ_PORT=8088
 UQ_REFRESH_INTERVAL=14400
 UQ_REFRESH_SLOTS=00:05,04:05,08:05,12:05,16:05,20:05
 UQ_RETRY_DELAY=900
-# 访问密码：留空表示不启用；设置后浏览器弹窗登录，用户名随意、密码填这里的值
+# 访问密码：留空表示不启用；设置后打开网站会先进入密码登录页，只需输入密码
 UQ_ACCESS_PASSWORD=
 # 单次请求官网的超时秒数
 UQ_REQUEST_TIMEOUT=20
@@ -562,7 +562,7 @@ if [[ -n "$LOCAL_IP" ]]; then
 fi
 echo "  公网访问：http://<你的VPS公网IP>:${PORT}"
 if [[ -n "$PASSWORD" ]]; then
-  echo "  访问密码：已启用（浏览器弹窗时用户名任意，密码为通过 --password 设置的值）"
+  echo "  访问密码：已启用（打开网站后输入通过 --password 设置的密码，无需用户名）"
 else
   echo "  访问密码：未启用"
 fi

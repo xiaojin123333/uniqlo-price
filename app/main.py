@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-import base64
+import hashlib
+import hmac
 import logging
 import math
 import secrets
 import time
 from contextlib import asynccontextmanager
 from typing import Optional
+from urllib.parse import parse_qs
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
@@ -26,6 +28,17 @@ logger = logging.getLogger(__name__)
 CSRF_HEADER = "x-requested-with"
 CSRF_VALUE = "uq-price"
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+LOGIN_COOKIE = "uq_session"
+LOGIN_COOKIE_MAX_AGE = 365 * 24 * 3600
+LOGIN_MAX_FAILURES = 5
+LOGIN_BASE_LOCK_SECONDS = 60
+LOGIN_MAX_LOCK_SECONDS = 900
+PUBLIC_PATHS = {"/login", "/api/health", "/favicon.svg"}
+
+
+def _session_token(password: str) -> str:
+    """由当前密码派生登录 Cookie；改密码后旧 Cookie 自动失效。"""
+    return hmac.new(password.encode("utf-8"), b"uq-price-session-v1", hashlib.sha256).hexdigest()
 
 
 def create_app(settings: Optional[Settings] = None, upstream: Optional[UniqloClient] = None) -> FastAPI:
@@ -74,23 +87,19 @@ def create_app(settings: Optional[Settings] = None, upstream: Optional[UniqloCli
     @app.middleware("http")
     async def access_guard_and_headers(request: Request, call_next):
         password = settings.access_password
-        if password and request.url.path != "/api/health":
-            authorized = False
-            authorization = request.headers.get("authorization", "")
-            if authorization.lower().startswith("basic "):
-                try:
-                    raw = base64.b64decode(authorization.split(" ", 1)[1].strip()).decode("utf-8")
-                    _, _, supplied = raw.partition(":")
-                    authorized = secrets.compare_digest(supplied, password)
-                except Exception:
-                    authorized = False
+        if password and request.url.path not in PUBLIC_PATHS:
+            supplied_cookie = request.cookies.get(LOGIN_COOKIE, "")
+            authorized = bool(supplied_cookie) and secrets.compare_digest(
+                supplied_cookie, _session_token(password)
+            )
             if not authorized:
-                return Response(
-                    status_code=401,
-                    content="需要访问密码",
-                    media_type="text/plain; charset=utf-8",
-                    headers={"WWW-Authenticate": 'Basic realm="UQ Price", charset="UTF-8"'},
-                )
+                if request.url.path.startswith("/api/"):
+                    return JSONResponse(
+                        status_code=401,
+                        content={"detail": "需要登录"},
+                        headers={"Cache-Control": "no-store"},
+                    )
+                return RedirectResponse("/login", status_code=303)
 
         # 修改类接口必须带前端加的自定义请求头。跨站表单无法设置自定义头，
         # 跨站 fetch 也会先触发预检，而本服务不开放 CORS，从而挡住 CSRF。
@@ -136,6 +145,79 @@ def create_app(settings: Optional[Settings] = None, upstream: Optional[UniqloCli
                     return max(1, math.ceil(remaining))
         manual_actions[action] = now
         return 0
+
+    login_failures = {
+        "count": 0,
+        "locked_until": 0.0,
+        "lock_seconds": LOGIN_BASE_LOCK_SECONDS,
+    }
+
+    def render_login(error_message: str = "", status_code: int = 200, retry_after: int = 0):
+        try:
+            html = (settings.static_dir / "login.html").read_text(encoding="utf-8")
+        except OSError:
+            html = "<!doctype html><html><body><!--ERROR--><form method='post' action='/login'><input name='password' type='password' autofocus><button>进入</button></form></body></html>"
+        error_html = f'<p class="error" role="alert">{error_message}</p>' if error_message else ""
+        headers = {"Cache-Control": "no-store"}
+        if retry_after:
+            headers["Retry-After"] = str(retry_after)
+        return HTMLResponse(
+            html.replace("<!--ERROR-->", error_html),
+            status_code=status_code,
+            headers=headers,
+        )
+
+    @app.get("/login")
+    async def login_page():
+        if not settings.access_password:
+            return RedirectResponse("/", status_code=303)
+        return render_login()
+
+    @app.post("/login")
+    async def login_submit(request: Request):
+        password = settings.access_password
+        if not password:
+            return RedirectResponse("/", status_code=303)
+        now = time.monotonic()
+        remaining = login_failures["locked_until"] - now
+        if remaining > 0:
+            wait = max(1, math.ceil(remaining))
+            return render_login(f"尝试次数太多，请 {wait} 秒后再试", 429, wait)
+        raw = await request.body()
+        if len(raw) > 4096:
+            return render_login("请求无效，请重试", 400)
+        try:
+            fields = parse_qs(raw.decode("utf-8"), keep_blank_values=True)
+        except (UnicodeDecodeError, ValueError):
+            fields = {}
+        supplied = (fields.get("password") or [""])[0]
+        if supplied and secrets.compare_digest(supplied, password):
+            login_failures["count"] = 0
+            login_failures["locked_until"] = 0.0
+            login_failures["lock_seconds"] = LOGIN_BASE_LOCK_SECONDS
+            response = RedirectResponse("/", status_code=303)
+            response.set_cookie(
+                LOGIN_COOKIE,
+                _session_token(password),
+                max_age=LOGIN_COOKIE_MAX_AGE,
+                httponly=True,
+                samesite="lax",
+                path="/",
+            )
+            return response
+        # 连续输错时逐次延长冷却：60 秒 → 120 秒 → … → 最多 15 分钟。
+        login_failures["count"] += 1
+        if login_failures["count"] >= LOGIN_MAX_FAILURES:
+            lock_seconds = login_failures["lock_seconds"]
+            login_failures["count"] = 0
+            login_failures["locked_until"] = now + lock_seconds
+            login_failures["lock_seconds"] = min(LOGIN_MAX_LOCK_SECONDS, lock_seconds * 2)
+            return render_login(
+                f"密码连续输错 {LOGIN_MAX_FAILURES} 次，请 {lock_seconds} 秒后再试",
+                429,
+                lock_seconds,
+            )
+        return render_login("密码不正确，请重新输入", 401)
 
     @app.get("/api/health")
     async def health() -> dict:

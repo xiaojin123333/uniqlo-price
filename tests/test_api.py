@@ -194,18 +194,71 @@ def test_full_api_flow_with_mock_upstream(tmp_path):
 
 def test_access_password_protects_everything_but_health(tmp_path):
     fake = FakeUpstream()
-    app = create_app(make_settings(tmp_path, access_password="s3cret-pass"), upstream=fake)
+    app = create_app(make_settings(tmp_path, access_password="1760"), upstream=fake)
     with TestClient(app) as client:
         assert client.get("/api/health").status_code == 200
         res = client.get("/api/status")
         assert res.status_code == 401
-        assert res.headers["www-authenticate"].startswith("Basic ")
-        assert client.get("/").status_code == 401
-        assert client.get("/api/status", auth=("admin", "wrong")).status_code == 401
-        ok = client.get("/api/status", auth=("anything", "s3cret-pass"))
-        assert ok.status_code == 200
-        assert ok.json()["watchlist_count"] == 0
-        assert client.get("/", auth=("u", "s3cret-pass")).status_code == 200
+        assert res.json()["detail"] == "需要登录"
+        assert "www-authenticate" not in res.headers
+        # 未登录访问页面会跳到本站自己的登录页，不再弹浏览器用户名密码框。
+        page = client.get("/", follow_redirects=False)
+        assert page.status_code == 303
+        assert page.headers["location"] == "/login"
+        login_page = client.get("/login")
+        assert login_page.status_code == 200
+        assert 'name="password"' in login_page.text
+        assert 'name="username"' not in login_page.text
+        assert 'type="password"' in login_page.text
+
+        # 旧式 Basic 认证头不再生效。
+        old_style = client.get(
+            "/api/status", headers={"Authorization": "Basic YW55OjE3NjA="}
+        )
+        assert old_style.status_code == 401
+        # 密码错误不设置登录 Cookie。
+        wrong = client.post("/login", data={"password": "0000"}, follow_redirects=False)
+        assert wrong.status_code == 401
+        assert "密码不正确" in wrong.text
+        assert "uq_session" not in client.cookies
+
+        # 只输入密码即可登录，成功后写入 HttpOnly Cookie 并跳回首页。
+        ok_login = client.post("/login", data={"password": "1760"}, follow_redirects=False)
+        assert ok_login.status_code == 303
+        assert ok_login.headers["location"] == "/"
+        set_cookie = ok_login.headers["set-cookie"].lower()
+        assert "uq_session=" in set_cookie
+        assert "httponly" in set_cookie
+        assert "samesite=lax" in set_cookie
+        assert client.get("/api/status").status_code == 200
+        assert client.get("/").status_code == 200
+
+        # Cookie 缺失或伪造时重新要求登录。
+        good_cookie = client.cookies.get("uq_session")
+        assert good_cookie
+        client.cookies.clear()
+        client.cookies.set("uq_session", "forged")
+        assert client.get("/api/status").status_code == 401
+        client.cookies.clear()
+        assert client.get("/api/status").status_code == 401
+
+
+def test_login_temporarily_locks_after_repeated_wrong_passwords(tmp_path):
+    fake = FakeUpstream()
+    app = create_app(make_settings(tmp_path, access_password="1760"), upstream=fake)
+    with TestClient(app) as client:
+        for _ in range(4):
+            res = client.post("/login", data={"password": "0000"}, follow_redirects=False)
+            assert res.status_code == 401
+        fifth = client.post("/login", data={"password": "0000"}, follow_redirects=False)
+        assert fifth.status_code == 429
+        assert fifth.headers["retry-after"] == "60"
+        assert "连续输错 5 次" in fifth.text
+        # 冷却期间即使密码正确也不放行，且不会设置 Cookie。
+        blocked = client.post("/login", data={"password": "1760"}, follow_redirects=False)
+        assert blocked.status_code == 429
+        assert "尝试次数太多" in blocked.text
+        assert "uq_session" not in client.cookies
 
 
 def test_security_headers_and_cache_headers(tmp_path):

@@ -343,7 +343,7 @@
     if (!response.ok) {
       let message = (data && (data.detail || data.message)) || "请求失败（" + response.status + "）";
       if (Array.isArray(message)) message = message.map(function (x) { return x.msg || String(x); }).join("；");
-      if (response.status === 401) message = "需要访问密码，请刷新页面后输入 .env 中设置的密码";
+      if (response.status === 401) message = "登录已过期，请刷新页面重新输入访问密码";
       throw new ApiError(String(message), response.status);
     }
     return data;
