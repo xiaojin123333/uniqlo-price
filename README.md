@@ -4,9 +4,10 @@
 
 ## 文件
 
-- `latest.json`：最新一天的完整快照
-- `archive/YYYY-MM-DD.json`：每天一份完整历史快照，永久保留（同一天重新扫描会更新当天文件）
-- `summary.json`：所有历史日期的数量和档位汇总
+- `latest.json`：最新一天的完整快照（当天最后一次成功扫描）
+- `archive/YYYY-MM-DD.json`：按天归档，保留当天最后一次成功扫描
+- `runs/<run_id>.json`：每一次成功扫描的完整明细，追加保留（包括同一天的多次扫描）
+- `summary.json`：历史日期、扫描次数和档位汇总
 
 ## 分档规则
 
@@ -27,6 +28,7 @@
 - `price` / `origin_price` / `discount`
 - `tier` / `tier_label`：折扣档位
 - `label` / `status_label`：促销标签（限时特优 / 超值精选）
+- `promo_begin`：促销开始时间戳（限时特优通常会给出，可能为空）
 - `promo_end`：促销截止时间戳（可能为空）
 - `image_url` / `product_url`：官网商品图与商品详情链接
 
