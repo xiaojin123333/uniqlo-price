@@ -3,13 +3,13 @@
   "source": "https://www.uniqlo.cn",
   "note": "公开折扣商品快照，仅供参考；价格和库存以官网为准。",
   "scan_date": "2026-12-30",
-  "captured_at": 1798632724,
+  "captured_at": 1798633312,
   "timezone": "Asia/Shanghai",
   "schedule": "08:15",
-  "total": 991,
+  "total": 990,
   "counts": {
     "good": 391,
-    "needed": 304,
+    "needed": 303,
     "cautious": 296
   },
   "items": [
@@ -667,7 +667,6 @@
     {"product_id":"u0000000072357","code":"489525","name":"柔软舒适长裤","full_name":"女装 柔软舒适长裤 489525  超值精选 门店自提 XS,S,M,XXL,3XL,L,XL 青灰色,黑色,藏青色,","gender":"女装","gender_group":"女装","season":"2026年秋季","category":"裤装","price":99.0,"origin_price":149.0,"discount":0.66,"tier":"needed","label":"concessional_rate","status_label":"超值精选","promo_begin":1782086400,"promo_end":1782403199,"image_url":"https://www.uniqlo.cn/hmall/test/u0000000072357/main/first/561/1.jpg","product_url":"https://www.uniqlo.cn/product-detail.html?productCode=u0000000072357","tier_label":"按需购买"},
     {"product_id":"u0000000074201","code":"489687","name":"罗纹宽松舒适长裤/加长款","full_name":"女装 罗纹宽松舒适长裤/加长款 489687  超值精选 3XL,L,XL,XXL 乳白色,藏青色,","gender":"女装","gender_group":"女装","season":"2026年秋季","category":"裤装","price":99.0,"origin_price":149.0,"discount":0.66,"tier":"needed","label":"concessional_rate","status_label":"超值精选","promo_begin":1794528000,"promo_end":1795103999,"image_url":"https://www.uniqlo.cn/hmall/test/u0000000074201/main/first/561/1.jpg","product_url":"https://www.uniqlo.cn/product-detail.html?productCode=u0000000074201","tier_label":"按需购买"},
     {"product_id":"u0000000075104","code":"489763","name":"法兰绒舒适长裤","full_name":"女装 法兰绒舒适长裤 489763  超值精选 门店自提 3XL,XS,S,XL,XXL,L,M 藏青色,灰色,","gender":"女装","gender_group":"女装","season":"2026年冬季","category":"裤装","price":99.0,"origin_price":149.0,"discount":0.66,"tier":"needed","label":"concessional_rate","status_label":"超值精选","promo_begin":1795737600,"promo_end":1796313599,"image_url":"https://www.uniqlo.cn/hmall/test/u0000000075104/main/first/561/1.jpg","product_url":"https://www.uniqlo.cn/product-detail.html?productCode=u0000000075104","tier_label":"按需购买"},
-    {"product_id":"u0000000075679","code":"491158","name":"摇粒绒舒适长裤","full_name":"女装 摇粒绒舒适长裤 491158  超值精选 L 黑色,","gender":"女装","gender_group":"女装","season":"2026年冬季","category":"裤装","price":99.0,"origin_price":149.0,"discount":0.66,"tier":"needed","label":"concessional_rate","status_label":"超值精选","promo_begin":1793318400,"promo_end":1793894399,"image_url":"https://www.uniqlo.cn/hmall/test/u0000000075679/main/first/561/1.jpg","product_url":"https://www.uniqlo.cn/product-detail.html?productCode=u0000000075679","tier_label":"按需购买"},
     {"product_id":"u0000000077397","code":"492772","name":"仿羊羔绒拉链背心","full_name":"童装女童 仿羊羔绒拉链背心 492772  超值精选 门店自提 140cm,110cm,120cm,130cm,160cm,150cm 藏青色,水粉色,","gender":"童装","gender_group":"童装","season":"2026年冬季","category":"内衣/家居服","price":99.0,"origin_price":149.0,"discount":0.66,"tier":"needed","label":"concessional_rate","status_label":"超值精选","promo_begin":null,"promo_end":null,"image_url":"https://www.uniqlo.cn/hmall/test/u0000000077397/main/first/561/1.jpg","product_url":"https://www.uniqlo.cn/product-detail.html?productCode=u0000000077397","tier_label":"按需购买"},
     {"product_id":"u0000000079157","code":"463821","name":"易打理快干弹力轻型长裤/休闲裤通勤仿棉质款","full_name":"男装 易打理快干弹力轻型长裤/休闲裤通勤仿棉质款 463821  超值精选 修改裤长 门店自提 W28/28英寸/28码,73cm/W29/29英寸/29码 深米色,藏青色,黑色,","gender":"男装","gender_group":"男装","season":"2024年夏季","category":"裤装","price":199.0,"origin_price":299.0,"discount":0.67,"tier":"needed","label":"concessional_rate","status_label":"超值精选","promo_begin":null,"promo_end":null,"image_url":"https://www.uniqlo.cn/hmall/test/u0000000079157/main/first/561/1.jpg","product_url":"https://www.uniqlo.cn/product-detail.html?productCode=u0000000079157","tier_label":"按需购买"},
     {"product_id":"u0000000079156","code":"470031","name":"易打理快干弹力轻型长裤/休闲裤通勤仿毛料款","full_name":"男装 易打理快干弹力轻型长裤/休闲裤通勤仿毛料款 470031  超值精选 修改裤长 门店自提 W28/28英寸/28码,73cm/W29/29英寸/29码 深灰色,藏青色,黑色,","gender":"男装","gender_group":"男装","season":"2024年夏季","category":"裤装","price":199.0,"origin_price":299.0,"discount":0.67,"tier":"needed","label":"concessional_rate","status_label":"超值精选","promo_begin":null,"promo_end":null,"image_url":"https://www.uniqlo.cn/hmall/test/u0000000079156/main/first/561/1.jpg","product_url":"https://www.uniqlo.cn/product-detail.html?productCode=u0000000079156","tier_label":"按需购买"},

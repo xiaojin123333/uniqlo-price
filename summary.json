@@ -7,11 +7,11 @@
   "dates": [
     {
       "date": "2026-12-30",
-      "captured_at": 1798632724,
-      "total": 991,
+      "captured_at": 1798633312,
+      "total": 990,
       "counts": {
         "good": 391,
-        "needed": 304,
+        "needed": 303,
         "cautious": 296
       }
     },
@@ -26,9 +26,16 @@
       }
     }
   ],
-  "run_count": 5,
+  "run_count": 6,
   "runs_retained_limit": 30,
   "runs": [
+    {
+      "run_id": 9,
+      "scan_date": "2026-12-30",
+      "captured_at": 1798633312,
+      "trigger": "manual",
+      "total": 990
+    },
     {
       "run_id": 8,
       "scan_date": "2026-12-30",
