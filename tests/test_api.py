@@ -261,6 +261,56 @@ def test_login_temporarily_locks_after_repeated_wrong_passwords(tmp_path):
         assert "uq_session" not in client.cookies
 
 
+def test_login_oversized_body_is_rejected_without_counting_as_password_attempt(tmp_path):
+    fake = FakeUpstream()
+    app = create_app(make_settings(tmp_path, access_password="1760"), upstream=fake)
+    with TestClient(app) as client:
+        oversized = client.post(
+            "/login",
+            content=b"password=" + b"x" * 5000,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            follow_redirects=False,
+        )
+        assert oversized.status_code == 413
+        assert "请求内容过大" in oversized.text
+        assert "set-cookie" not in oversized.headers
+        # 超大请求在读取阶段被截断，不会占用正常密码的尝试次数。
+        ok = client.post("/login", data={"password": "1760"}, follow_redirects=False)
+        assert ok.status_code == 303
+        assert ok.headers["location"] == "/"
+
+
+def test_login_lock_is_scoped_to_client_ip(tmp_path):
+    fake = FakeUpstream()
+    app = create_app(make_settings(tmp_path, access_password="1760"), upstream=fake)
+    with TestClient(app, client=("203.0.113.10", 50000)) as attacker:
+        for _ in range(4):
+            assert (
+                attacker.post(
+                    "/login", data={"password": "0000"}, follow_redirects=False
+                ).status_code
+                == 401
+            )
+        assert (
+            attacker.post(
+                "/login", data={"password": "0000"}, follow_redirects=False
+            ).status_code
+            == 429
+        )
+        # 这个来源 IP 被冷却，但不会波及其他地址。
+        assert (
+            attacker.post(
+                "/login", data={"password": "1760"}, follow_redirects=False
+            ).status_code
+            == 429
+        )
+    with TestClient(app, client=("198.51.100.20", 50000)) as owner:
+        ok = owner.post("/login", data={"password": "1760"}, follow_redirects=False)
+        assert ok.status_code == 303
+        assert ok.headers["location"] == "/"
+        assert "uq_session=" in ok.headers["set-cookie"]
+
+
 def test_security_headers_and_cache_headers(tmp_path):
     fake = FakeUpstream()
     app = create_app(make_settings(tmp_path), upstream=fake)

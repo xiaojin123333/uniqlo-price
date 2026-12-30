@@ -33,12 +33,32 @@ LOGIN_COOKIE_MAX_AGE = 365 * 24 * 3600
 LOGIN_MAX_FAILURES = 5
 LOGIN_BASE_LOCK_SECONDS = 60
 LOGIN_MAX_LOCK_SECONDS = 900
+LOGIN_BODY_MAX_BYTES = 4096
 PUBLIC_PATHS = {"/login", "/api/health", "/favicon.svg"}
 
 
 def _session_token(password: str) -> str:
     """由当前密码派生登录 Cookie；改密码后旧 Cookie 自动失效。"""
     return hmac.new(password.encode("utf-8"), b"uq-price-session-v1", hashlib.sha256).hexdigest()
+
+
+async def _read_limited_body(request: Request, max_bytes: int) -> Optional[bytes]:
+    """先看声明长度，再流式读取并限制总量；超限立即放弃，不把超大请求读进内存。"""
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            if int(declared) < 0 or int(declared) > max_bytes:
+                return None
+        except ValueError:
+            return None
+    chunks: list = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_bytes:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def create_app(settings: Optional[Settings] = None, upstream: Optional[UniqloClient] = None) -> FastAPI:
@@ -146,11 +166,10 @@ def create_app(settings: Optional[Settings] = None, upstream: Optional[UniqloCli
         manual_actions[action] = now
         return 0
 
-    login_failures = {
-        "count": 0,
-        "locked_until": 0.0,
-        "lock_seconds": LOGIN_BASE_LOCK_SECONDS,
-    }
+    # 每个来源 IP 独立计数、独立冷却，并用自己的异步锁串行处理登录请求，
+    # 避免并发慢请求绕过次数限制，也避免别人输错密码把站长一起锁在门外。
+    login_states: dict = {}
+    login_locks: dict = {}
 
     def render_login(error_message: str = "", status_code: int = 200, retry_after: int = 0):
         try:
@@ -178,46 +197,62 @@ def create_app(settings: Optional[Settings] = None, upstream: Optional[UniqloCli
         password = settings.access_password
         if not password:
             return RedirectResponse("/", status_code=303)
-        now = time.monotonic()
-        remaining = login_failures["locked_until"] - now
-        if remaining > 0:
-            wait = max(1, math.ceil(remaining))
-            return render_login(f"尝试次数太多，请 {wait} 秒后再试", 429, wait)
-        raw = await request.body()
-        if len(raw) > 4096:
-            return render_login("请求无效，请重试", 400)
-        try:
-            fields = parse_qs(raw.decode("utf-8"), keep_blank_values=True)
-        except (UnicodeDecodeError, ValueError):
-            fields = {}
-        supplied = (fields.get("password") or [""])[0]
-        if supplied and secrets.compare_digest(supplied, password):
-            login_failures["count"] = 0
-            login_failures["locked_until"] = 0.0
-            login_failures["lock_seconds"] = LOGIN_BASE_LOCK_SECONDS
-            response = RedirectResponse("/", status_code=303)
-            response.set_cookie(
-                LOGIN_COOKIE,
-                _session_token(password),
-                max_age=LOGIN_COOKIE_MAX_AGE,
-                httponly=True,
-                samesite="lax",
-                path="/",
-            )
-            return response
-        # 连续输错时逐次延长冷却：60 秒 → 120 秒 → … → 最多 15 分钟。
-        login_failures["count"] += 1
-        if login_failures["count"] >= LOGIN_MAX_FAILURES:
-            lock_seconds = login_failures["lock_seconds"]
-            login_failures["count"] = 0
-            login_failures["locked_until"] = now + lock_seconds
-            login_failures["lock_seconds"] = min(LOGIN_MAX_LOCK_SECONDS, lock_seconds * 2)
-            return render_login(
-                f"密码连续输错 {LOGIN_MAX_FAILURES} 次，请 {lock_seconds} 秒后再试",
-                429,
-                lock_seconds,
-            )
-        return render_login("密码不正确，请重新输入", 401)
+        client_ip = request.client.host if request.client else "unknown"
+        lock = login_locks.get(client_ip)
+        if lock is None:
+            lock = asyncio.Lock()
+            login_locks[client_ip] = lock
+        async with lock:
+            now = time.monotonic()
+            state = login_states.get(client_ip)
+            if state is None:
+                state = {
+                    "count": 0,
+                    "locked_until": 0.0,
+                    "lock_seconds": LOGIN_BASE_LOCK_SECONDS,
+                    "last_seen": now,
+                }
+                login_states[client_ip] = state
+            state["last_seen"] = now
+            remaining = state["locked_until"] - now
+            if remaining > 0:
+                wait = max(1, math.ceil(remaining))
+                return render_login(f"尝试次数太多，请 {wait} 秒后再试", 429, wait)
+            raw = await _read_limited_body(request, LOGIN_BODY_MAX_BYTES)
+            if raw is None:
+                return render_login("请求内容过大或格式无效", 413)
+            try:
+                fields = parse_qs(raw.decode("utf-8"), keep_blank_values=True)
+            except (UnicodeDecodeError, ValueError):
+                fields = {}
+            supplied = (fields.get("password") or [""])[0]
+            if supplied and secrets.compare_digest(supplied, password):
+                state["count"] = 0
+                state["locked_until"] = 0.0
+                state["lock_seconds"] = LOGIN_BASE_LOCK_SECONDS
+                response = RedirectResponse("/", status_code=303)
+                response.set_cookie(
+                    LOGIN_COOKIE,
+                    _session_token(password),
+                    max_age=LOGIN_COOKIE_MAX_AGE,
+                    httponly=True,
+                    samesite="lax",
+                    path="/",
+                )
+                return response
+            # 连续输错时逐次延长冷却：60 秒 → 120 秒 → … → 最多 15 分钟。
+            state["count"] += 1
+            if state["count"] >= LOGIN_MAX_FAILURES:
+                lock_seconds = state["lock_seconds"]
+                state["count"] = 0
+                state["locked_until"] = now + lock_seconds
+                state["lock_seconds"] = min(LOGIN_MAX_LOCK_SECONDS, lock_seconds * 2)
+                return render_login(
+                    f"密码连续输错 {LOGIN_MAX_FAILURES} 次，请 {lock_seconds} 秒后再试",
+                    429,
+                    lock_seconds,
+                )
+            return render_login("密码不正确，请重新输入", 401)
 
     @app.get("/api/health")
     async def health() -> dict:
