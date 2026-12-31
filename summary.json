@@ -2,9 +2,19 @@
   "schema_version": 2,
   "timezone": "Asia/Shanghai",
   "schedule": "08:15",
-  "latest_date": "2026-12-30",
-  "snapshot_count": 2,
+  "latest_date": "2026-12-31",
+  "snapshot_count": 3,
   "dates": [
+    {
+      "date": "2026-12-31",
+      "captured_at": 1798676118,
+      "total": 1043,
+      "counts": {
+        "good": 385,
+        "needed": 316,
+        "cautious": 342
+      }
+    },
     {
       "date": "2026-12-30",
       "captured_at": 1798633312,
@@ -26,9 +36,16 @@
       }
     }
   ],
-  "run_count": 6,
+  "run_count": 7,
   "runs_retained_limit": 30,
   "runs": [
+    {
+      "run_id": 10,
+      "scan_date": "2026-12-31",
+      "captured_at": 1798676118,
+      "trigger": "auto",
+      "total": 1043
+    },
     {
       "run_id": 9,
       "scan_date": "2026-12-30",
